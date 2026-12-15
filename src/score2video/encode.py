@@ -1,0 +1,59 @@
+"""ffmpeg glue: probe audio length and encode raw frames into an MP4."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from collections.abc import Iterable
+from pathlib import Path
+
+
+def require_ffmpeg() -> None:
+    for tool in ("ffmpeg", "ffprobe"):
+        if shutil.which(tool) is None:
+            raise RuntimeError(f"{tool} not found on PATH; install ffmpeg to render videos")
+
+
+def probe_duration(path: str | Path) -> float:
+    out = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=nokey=1:noprint_wrappers=1", str(path),
+        ],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return float(out.stdout.strip())
+
+
+def encode(
+    frames: Iterable[bytes],
+    *,
+    size: tuple[int, int],
+    fps: int,
+    out: str | Path,
+    audio: str | Path | None = None,
+    crf: int = 20,
+) -> None:
+    """Pipe raw RGB frames to ffmpeg. With audio, the video stops when the audio does."""
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}", "-r", str(fps),
+        "-i", "-",
+    ]  # fmt: skip
+    if audio:
+        cmd += ["-i", str(audio)]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
+    if audio:
+        cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
+    cmd += ["-movflags", "+faststart", str(out)]
+
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for frame in frames:
+            proc.stdin.write(frame)
+        proc.stdin.close()
+    except BrokenPipeError:
+        pass  # ffmpeg quit early; its stderr explains why
+    err = proc.stderr.read().decode(errors="replace")
+    if proc.wait() != 0:
+        raise RuntimeError(f"ffmpeg failed:\n{err}")

@@ -1,0 +1,110 @@
+"""Command line interface: `score2video info` and `score2video render`."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+from . import __version__
+from .encode import encode, probe_duration, require_ffmpeg
+from .frames import THEMES, FrameRenderer
+from .score import load_score
+from .sync import build_warp, load_anchors
+
+
+def _size(text: str) -> tuple[int, int]:
+    try:
+        w, h = text.lower().split("x")
+        return int(w), int(h)
+    except ValueError:
+        raise argparse.ArgumentTypeError("size must look like 1920x1080") from None
+
+
+def _info(args: argparse.Namespace) -> int:
+    score = load_score(args.score)
+    print(f"pages:    {len(score.pages)}")
+    print(f"measures: {len(score.measure_ids)}")
+    print(f"duration: {score.duration:.2f} s (at the tempo written in the score)")
+    return 0
+
+
+def _render(args: argparse.Namespace) -> int:
+    width, height = args.size
+    score = load_score(args.score, width=width, height=height, scale=args.scale)
+    renderer = FrameRenderer(score, size=args.size, theme=args.theme, accent=args.accent)
+
+    if args.audio:
+        require_ffmpeg()
+        audio_duration = probe_duration(args.audio)
+    else:
+        audio_duration = None
+
+    anchors = load_anchors(args.anchors) if args.anchors else None
+    warp = build_warp(
+        score, audio_duration=audio_duration, offset=args.offset, fit=args.fit, anchors=anchors
+    )
+
+    if args.preview is not None:
+        out = Path(args.output or "preview.png")
+        renderer.frame(warp.to_score(args.preview)).save(out)
+        print(f"wrote {out}")
+        return 0
+
+    require_ffmpeg()
+    total_s = audio_duration or (warp.to_audio(score.duration) + args.tail)
+    n_frames = math.ceil(total_s * args.fps)
+    out = Path(args.output or Path(args.score).with_suffix(".mp4"))
+
+    def frames():
+        step = max(n_frames // 10, 1)
+        for n in range(n_frames):
+            if n % step == 0:
+                print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
+            yield renderer.frame(warp.to_score(n / args.fps)).tobytes()
+
+    encode(frames(), size=args.size, fps=args.fps, out=out, audio=args.audio, crf=args.crf)
+    print(f"wrote {out} ({n_frames} frames, {total_s:.1f} s)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="score2video", description=__doc__)
+    parser.add_argument("--version", action="version", version=__version__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    info = sub.add_parser("info", help="print measures and duration of a score")
+    info.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")
+    info.set_defaults(run=_info)
+
+    render = sub.add_parser("render", help="render an animated-score video")
+    render.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")
+    render.add_argument("audio", nargs="?", help="audio file (mp3, wav, ...); omit for silent video")
+    render.add_argument("-o", "--output", help="output path (default: <score>.mp4)")
+    render.add_argument("--size", type=_size, default=(1920, 1080), help="video size (1920x1080)")
+    render.add_argument("--fps", type=int, default=30)
+    render.add_argument("--scale", type=int, default=80, help="notation size in %% (80)")
+    render.add_argument("--theme", choices=sorted(THEMES), default="light")
+    render.add_argument("--accent", help="cursor colour, e.g. '#c0392b'")
+    render.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (20)")
+    sync = render.add_argument_group("synchronisation")
+    sync.add_argument("--offset", type=float, default=0.0, help="seconds of lead-in in the audio")
+    sync.add_argument("--fit", action="store_true", help="stretch the score to fit the audio")
+    sync.add_argument("--anchors", help="JSON file: measures pinned to audio times (rit., rubato)")
+    render.add_argument("--tail", type=float, default=1.0, help="seconds after the end (silent)")
+    render.add_argument(
+        "--preview", type=float, metavar="SECONDS", help="write one PNG frame at this audio time"
+    )
+    render.set_defaults(run=_render)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

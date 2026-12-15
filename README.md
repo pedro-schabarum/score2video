@@ -1,0 +1,94 @@
+# score2video
+
+Turn a **MusicXML score** and an **audio recording** into an **animated-score video**: the engraved
+page with a cursor that follows the music and the current measure highlighted.
+
+No AI involved. The score is engraved by [Verovio](https://www.verovio.org), the playback timing comes
+from the score itself, and the video is encoded with ffmpeg.
+
+![preview](docs/preview.png)
+
+## Quick start
+
+```bash
+pip install -e .            # needs ffmpeg on your PATH
+score2video info examples/scale.musicxml
+score2video render examples/scale.musicxml recording.mp3 -o scale.mp4
+```
+
+Check the look and the sync on a single frame before rendering everything:
+
+```bash
+score2video render score.musicxml recording.mp3 --preview 12.5 -o frame.png   # frame at 12.5 s
+```
+
+Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 24`, `--scale 70`
+(notation size), `--crf 18` (quality). Run `score2video render --help` for all of them.
+
+## Synchronising with a real recording
+
+By default the cursor follows the tempo written in the score. A human performance drifts, so there
+are three levels of control:
+
+| Situation | Option |
+|---|---|
+| The audio starts with silence | `--offset 1.2` |
+| The whole recording is slower or faster than the score | `--fit` (stretches the score to the audio length) |
+| Rubato, ritardandi, tempo changes | `--anchors anchors.json` |
+
+An anchors file pins measures to audio times; the cursor is interpolated linearly in between.
+Measures are numbered from 1, in playback order:
+
+```json
+[
+  {"measure": 1, "time": 0.40},
+  {"measure": 9, "time": 17.25},
+  {"measure": 17, "time": 36.80},
+  {"end": 41.50}
+]
+```
+
+A good workflow: render with `--fit`, open a few `--preview` frames where the cursor is visibly off,
+and add an anchor there.
+
+## How it works
+
+```
+ MusicXML ──► Verovio ──► SVG pages ─────────────► layout.py ──► positions of notes/measures (px)
+                 │                                                        │
+                 └──► timemap (note id → ms) ──► sync.py (audio → score time) ──► frames.py ──► ffmpeg ──► MP4
+```
+
+1. `score.py`: Verovio engraves pages sized exactly like the video and returns a *timemap* (which
+   notes start at which millisecond).
+2. `layout.py`: reads the SVG to find where each note, measure and system is on the page, in pixels.
+3. `sync.py`: a piecewise-linear map from audio time to score time (offset, fit or anchors).
+4. `frames.py`: for each frame, finds the cursor position (interpolating between notes), draws it
+   over the pre-rendered page, and turns the page when the music moves to the next one.
+5. `encode.py`: pipes raw frames into ffmpeg together with the audio.
+
+## Status and limitations
+
+Early version (0.1). Tested with a synthetic one-staff example; scores with several staves, chords,
+tuplets, repeats and multi-movement files have **not** been exercised yet, so expect rough edges.
+Known limits:
+
+- Repeats follow Verovio's playback order; if your recording does not play them, use anchors.
+- Pages are fixed-size: very dense scores need a smaller `--scale`.
+- Sync is manual (anchors). See [docs/ROADMAP.md](docs/ROADMAP.md) for planned automation and the
+  job-queue service.
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+pytest
+ruff check .
+```
+
+With Docker: `docker build -t score2video . && docker run --rm -v "$PWD:/work" score2video render score.musicxml audio.mp3 -o out.mp4`
+
+## License
+
+MIT. Verovio is LGPL-3.0; it is used as a library through its Python bindings.
