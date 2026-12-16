@@ -7,3 +7,6 @@ build/
 dist/
 *.mp4
 !docs/*.mp4
+
+examples/*.wav
+examples/*.mp3

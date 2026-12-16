@@ -56,7 +56,11 @@ def test_anchors_can_pin_single_notes_inside_a_measure(tmp_path):
         json.dumps(
             [
                 {"measure": 1, "time": 0.0},
-                {"measure": 2, "note": 3, "time": 6.0},  # 3rd quarter of measure 2 (written at 3.6 s)
+                {
+                    "measure": 2,
+                    "note": 3,
+                    "time": 6.0,
+                },  # 3rd quarter of measure 2 (written at 3.6 s)
                 {"end": 38.4},
             ]
         )

@@ -39,7 +39,9 @@ The point of this phase is the backend plumbing around the existing core, not ne
 ## Phase 4: scores and polish
 
 - Multi-staff and orchestral scores: highlight per staff, system-by-system scrolling.
-- Scrolling (horizontal) layout as an alternative to paged layout.
+- Scrolling (horizontal) layout as an alternative to paged layout. `--auto-layout` already keeps
+  pages from flipping too fast, but for very fast or very long pieces a continuous scroll has no
+  page turns at all.
 - Page-turn transitions; title card with piece name and composer.
 - Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.
 

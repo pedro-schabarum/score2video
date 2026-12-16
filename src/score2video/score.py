@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import verovio
+
+_SVG_NS = "http://www.w3.org/2000/svg"
+ET.register_namespace("", _SVG_NS)
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
 
 @dataclass(frozen=True)
@@ -25,15 +30,10 @@ class Score:
     duration: float = 0.0  # seconds
 
 
-def load_score(
-    path: str | Path,
-    *,
-    width: int = 1920,
-    height: int = 1080,
-    scale: int = 80,
-    systems_per_page: int | None = None,
-) -> Score:
-    """Engrave `path` (.musicxml / .xml / .mxl / .mei) on pages that map 1:1 to video pixels.
+def _engrave(
+    path: str | Path, width: int, height: int, scale: int, systems_per_page: int | None
+) -> verovio.toolkit:
+    """Load `path` into a Verovio toolkit laid out on `width` x `height` pixel pages.
 
     Verovio sizes pages in its own units: the SVG comes out at (page_size * scale / 100) pixels,
     so we divide by the scale to get a page that is exactly `width` x `height` pixels.
@@ -56,8 +56,31 @@ def load_score(
     tk.setOptions(options)
     if not tk.loadFile(str(path)):
         raise ValueError(f"Verovio could not read {path}")
+    return tk
 
+
+def _without_running_header(svg: str) -> str:
+    """Drop the page header Verovio adds from the second page on (just a page number)."""
+    root = ET.fromstring(svg)
+    for parent in root.iter():
+        for child in list(parent):
+            if "pgHead" in child.get("class", "").split():
+                parent.remove(child)
+    return ET.tostring(root, encoding="unicode")
+
+
+def load_score(
+    path: str | Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    scale: int = 80,
+    systems_per_page: int | None = None,
+) -> Score:
+    """Engrave `path` (.musicxml / .xml / .mxl / .mei) on pages that map 1:1 to video pixels."""
+    tk = _engrave(path, width, height, scale, systems_per_page)
     pages = [tk.renderToSVG(n) for n in range(1, tk.getPageCount() + 1)]
+    pages[1:] = [_without_running_header(svg) for svg in pages[1:]]
 
     events: list[Event] = []
     measure_ids: list[str] = []
@@ -73,3 +96,27 @@ def load_score(
             events.append(Event(t=t, on=on, measure_id=measure_id))
 
     return Score(pages=pages, events=events, measure_ids=measure_ids, duration=duration)
+
+
+def page_durations(
+    path: str | Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    scale: int = 80,
+    systems_per_page: int | None = None,
+) -> list[float]:
+    """How long (in score seconds) each page stays on screen with this layout.
+
+    Cheaper than `load_score`: it lays the score out but renders no SVG."""
+    tk = _engrave(path, width, height, scale, systems_per_page)
+    tk.getPageCount()  # forces the layout
+    first: dict[int, float] = {}
+    end = 0.0
+    for item in tk.renderToTimemap({"includeMeasures": True}):
+        t = item["tstamp"] / 1000.0
+        end = max(end, t)
+        if measure_id := item.get("measureOn"):
+            first.setdefault(tk.getPageWithElement(measure_id), t)
+    starts = [first[page] for page in sorted(first)]
+    return [b - a for a, b in zip(starts, starts[1:] + [end])]

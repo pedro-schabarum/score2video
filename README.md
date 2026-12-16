@@ -22,8 +22,24 @@ Check the look and the sync on a single frame before rendering everything:
 score2video render score.musicxml recording.mp3 --preview 12.5 -o frame.png   # frame at 12.5 s
 ```
 
-To show fewer measures at once, put one staff system per screen and enlarge the notation:
-`--systems-per-page 1 --scale 120` (about 4 measures per screen on a two-staff piano score).
+### Fast pieces: automatic layout
+
+Few measures per screen reads well in slow music but flips the page every couple of seconds in fast
+music. `--auto-layout` tries layouts from the most legible (large notation, one system) to the
+densest and keeps the first one whose short pages stay up for at least `--min-page-seconds`
+(default 5):
+
+```bash
+score2video render presto.musicxml presto.mp3 --auto-layout
+# layout: scale 100, 2 systems per page, 6 pages, shortest ~6.0 s
+```
+
+`examples/make_presto.py` generates a fast two-staff test piece (`presto.musicxml`) and a matching
+synthesised `presto.wav`: with `--scale 120 --systems-per-page 1` the screen changes every 2.4 s,
+with `--auto-layout` never faster than 6 s. Use `--min-scale` to set how small the notation may get.
+
+To choose by hand instead, show fewer measures at once with put one staff system per screen and enlarge the notation:
+`--systems-per-page 1 --scale 120` (about 4 measures per screen on a two-staff piano score)
 
 Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 24`, `--scale 70`
 (notation size), `--crf 18` (quality). Run `score2video render --help` for all of them.

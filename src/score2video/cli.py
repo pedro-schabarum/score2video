@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .autolayout import choose_layout
 from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
 from .score import load_score
@@ -32,6 +33,22 @@ def _info(args: argparse.Namespace) -> int:
 
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
+    if args.auto_layout:
+        layout = choose_layout(
+            args.score,
+            width=width,
+            height=height,
+            min_page_seconds=args.min_page_seconds,
+            min_scale=args.min_scale,
+        )
+        args.scale, args.systems_per_page = layout.scale, layout.systems_per_page
+        print(f"layout: {layout.describe()}", file=sys.stderr)
+        if not layout.reached_goal:
+            print(
+                f"warning: no layout keeps every page up for {args.min_page_seconds:g} s; "
+                "using the best one found (lower --min-scale or --min-page-seconds)",
+                file=sys.stderr,
+            )
     score = load_score(
         args.score,
         width=width,
@@ -102,6 +119,16 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument(
         "--systems-per-page", type=int, metavar="N", help="max staff systems on screen at once"
     )
+    auto = render.add_argument_group("automatic layout")
+    auto.add_argument(
+        "--auto-layout",
+        action="store_true",
+        help="choose --scale and --systems-per-page so that pages do not flip too fast",
+    )
+    auto.add_argument(
+        "--min-page-seconds", type=float, default=5.0, help="shortest page to accept (5)"
+    )
+    auto.add_argument("--min-scale", type=int, default=60, help="smallest notation size (60)")
     render.add_argument("--theme", choices=sorted(THEMES), default="light")
     render.add_argument("--accent", help="cursor colour, e.g. '#c0392b'")
     render.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (20)")
