@@ -22,6 +22,9 @@ Check the look and the sync on a single frame before rendering everything:
 score2video render score.musicxml recording.mp3 --preview 12.5 -o frame.png   # frame at 12.5 s
 ```
 
+To show fewer measures at once, put one staff system per screen and enlarge the notation:
+`--systems-per-page 1 --scale 120` (about 4 measures per screen on a two-staff piano score).
+
 Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 24`, `--scale 70`
 (notation size), `--crf 18` (quality). Run `score2video render --help` for all of them.
 

@@ -85,3 +85,12 @@ def test_end_to_end_video_with_audio(tmp_path):
         capture_output=True, text=True, check=True,
     )  # fmt: skip
     assert float(probe.stdout) == pytest.approx(3.0, abs=0.3)
+
+
+def test_one_system_per_page_gives_more_pages_and_centres_content():
+    default = load_score(EXAMPLE, width=SIZE[0], height=SIZE[1], scale=50)
+    one = load_score(EXAMPLE, width=SIZE[0], height=SIZE[1], scale=50, systems_per_page=1)
+    assert len(one.pages) >= len(default.pages)
+    renderer = FrameRenderer(one, size=SIZE, center=True)
+    assert renderer.frame(5.5).size == SIZE
+    assert all(len(layout.systems) == 1 for layout in renderer.layouts)

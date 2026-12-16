@@ -28,7 +28,7 @@ _MUSIC_TSPAN = re.compile(r'(<tspan font-family=")\w+(" font-size="\d+px">)([^<]
 def _plain_unicode_glyphs(svg: str) -> str:
     def swap(m: re.Match) -> str:
         text = "".join(_SMUFL_TEXT.get(c, c) for c in m.group(3))
-        return f'{m.group(1)}DejaVu Sans, Segoe UI Symbol, Arial Unicode MS, sans-serif{m.group(2)}{text}{m.group(4)}'
+        return f"{m.group(1)}DejaVu Sans, Segoe UI Symbol, Arial Unicode MS, sans-serif{m.group(2)}{text}{m.group(4)}"
 
     return _MUSIC_TSPAN.sub(swap, svg)
 
@@ -88,6 +88,7 @@ class FrameRenderer:
         size: tuple[int, int] = (1920, 1080),
         theme: str = "light",
         accent: str | None = None,
+        center: bool = False,
     ) -> None:
         palette = THEMES[theme]
         self.size = size
@@ -97,14 +98,20 @@ class FrameRenderer:
 
         bg = ImageColor.getrgb(palette["bg"])
         self._pages: list[Image.Image] = []
+        self._dy: list[int] = []  # vertical shift applied to each page when centring
         for svg in score.pages:
             svg = _plain_unicode_glyphs(svg)
             ink = palette["ink"]  # strokes use currentColor, glyphs rely on the inherited fill
             svg = svg.replace('color="black"', f'color="{ink}" fill="{ink}"', 1)
             png = resvg_py.svg_to_bytes(svg_string=svg, width=size[0], height=size[1])
             page = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
+            dy = 0
+            if center and (box := page.getchannel("A").getbbox()):
+                dy = round(size[1] / 2 - (box[1] + box[3]) / 2)  # middle of the ink -> middle
             canvas = Image.new("RGBA", size, bg + (255,))
-            self._pages.append(Image.alpha_composite(canvas, page).convert("RGB"))
+            canvas.alpha_composite(page, (0, dy))
+            self._pages.append(canvas.convert("RGB"))
+            self._dy.append(dy)
 
     def frame(self, score_time: float) -> Image.Image:
         key, x = self.timeline.at(score_time)
@@ -113,7 +120,8 @@ class FrameRenderer:
         measure = layout.measures.get(key.measure_id)
 
         base = self._pages[key.page]
-        top, bottom = int(system.y0) - 6, int(system.y1) + 6
+        dy = self._dy[key.page]
+        top, bottom = int(system.y0 + dy) - 6, int(system.y1 + dy) + 6
         band = base.crop((0, top, self.size[0], bottom)).convert("RGBA")
         overlay = Image.new("RGBA", band.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)

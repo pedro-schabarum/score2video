@@ -32,8 +32,20 @@ def _info(args: argparse.Namespace) -> int:
 
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
-    score = load_score(args.score, width=width, height=height, scale=args.scale)
-    renderer = FrameRenderer(score, size=args.size, theme=args.theme, accent=args.accent)
+    score = load_score(
+        args.score,
+        width=width,
+        height=height,
+        scale=args.scale,
+        systems_per_page=args.systems_per_page,
+    )
+    renderer = FrameRenderer(
+        score,
+        size=args.size,
+        theme=args.theme,
+        accent=args.accent,
+        center=bool(args.systems_per_page),
+    )
 
     if args.audio:
         require_ffmpeg()
@@ -80,11 +92,16 @@ def main(argv: list[str] | None = None) -> int:
 
     render = sub.add_parser("render", help="render an animated-score video")
     render.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")
-    render.add_argument("audio", nargs="?", help="audio file (mp3, wav, ...); omit for silent video")
+    render.add_argument(
+        "audio", nargs="?", help="audio file (mp3, wav, ...); omit for silent video"
+    )
     render.add_argument("-o", "--output", help="output path (default: <score>.mp4)")
     render.add_argument("--size", type=_size, default=(1920, 1080), help="video size (1920x1080)")
     render.add_argument("--fps", type=int, default=30)
     render.add_argument("--scale", type=int, default=80, help="notation size in %% (80)")
+    render.add_argument(
+        "--systems-per-page", type=int, metavar="N", help="max staff systems on screen at once"
+    )
     render.add_argument("--theme", choices=sorted(THEMES), default="light")
     render.add_argument("--accent", help="cursor colour, e.g. '#c0392b'")
     render.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (20)")

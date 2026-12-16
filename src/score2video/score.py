@@ -25,27 +25,35 @@ class Score:
     duration: float = 0.0  # seconds
 
 
-def load_score(path: str | Path, *, width: int = 1920, height: int = 1080, scale: int = 80) -> Score:
+def load_score(
+    path: str | Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    scale: int = 80,
+    systems_per_page: int | None = None,
+) -> Score:
     """Engrave `path` (.musicxml / .xml / .mxl / .mei) on pages that map 1:1 to video pixels.
 
     Verovio sizes pages in its own units: the SVG comes out at (page_size * scale / 100) pixels,
     so we divide by the scale to get a page that is exactly `width` x `height` pixels.
     """
     tk = verovio.toolkit()
-    tk.setOptions(
-        {
-            "pageWidth": round(width * 100 / scale),
-            "pageHeight": round(height * 100 / scale),
-            "scale": scale,
-            "adjustPageHeight": False,
-            "breaks": "auto",
-            "footer": "none",
-            "pageMarginLeft": 80,
-            "pageMarginRight": 80,
-            "pageMarginTop": 80,
-            "pageMarginBottom": 80,
-        }
-    )
+    options = {
+        "pageWidth": round(width * 100 / scale),
+        "pageHeight": round(height * 100 / scale),
+        "scale": scale,
+        "adjustPageHeight": False,
+        "breaks": "auto",
+        "footer": "none",
+        "pageMarginLeft": 80,
+        "pageMarginRight": 80,
+        "pageMarginTop": 80,
+        "pageMarginBottom": 80,
+    }
+    if systems_per_page:
+        options["systemMaxPerPage"] = systems_per_page
+    tk.setOptions(options)
     if not tk.loadFile(str(path)):
         raise ValueError(f"Verovio could not read {path}")
 
