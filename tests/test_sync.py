@@ -3,7 +3,7 @@ import json
 import pytest
 
 from score2video.score import load_score
-from score2video.sync import TimeWarp, build_warp, interp, load_anchors
+from score2video.sync import Anchor, TimeWarp, build_warp, interp, load_anchors
 
 from .conftest import EXAMPLE
 
@@ -46,4 +46,27 @@ def test_anchors_pin_measures_to_audio_times(tmp_path):
 def test_anchor_out_of_range_is_an_error():
     score = load_score(EXAMPLE)
     with pytest.raises(ValueError):
-        build_warp(score, anchors=[(99, 10.0)])
+        build_warp(score, anchors=[Anchor(10.0, 99)])
+
+
+def test_anchors_can_pin_single_notes_inside_a_measure(tmp_path):
+    score = load_score(EXAMPLE)  # quarter notes every 0.6 s, 4 per measure
+    path = tmp_path / "anchors.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"measure": 1, "time": 0.0},
+                {"measure": 2, "note": 3, "time": 6.0},  # 3rd quarter of measure 2 (written at 3.6 s)
+                {"end": 38.4},
+            ]
+        )
+    )
+    warp = build_warp(score, anchors=load_anchors(path))
+    assert warp.to_score(6.0) == pytest.approx(2.4 + 2 * 0.6)
+    assert warp.to_score(3.0) == pytest.approx((2.4 + 1.2) / 2)  # halfway between anchors
+
+
+def test_anchor_note_out_of_range_is_an_error():
+    score = load_score(EXAMPLE)
+    with pytest.raises(ValueError, match="note"):
+        build_warp(score, anchors=[Anchor(1.0, 1, 9)])

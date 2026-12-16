@@ -34,7 +34,7 @@ are three levels of control:
 |---|---|
 | The audio starts with silence | `--offset 1.2` |
 | The whole recording is slower or faster than the score | `--fit` (stretches the score to the audio length) |
-| Rubato, ritardandi, tempo changes | `--anchors anchors.json` |
+| Rubato, ritardandi, fermatas, tempo changes | `--anchors anchors.json` |
 
 An anchors file pins measures to audio times; the cursor is interpolated linearly in between.
 Measures are numbered from 1, in playback order:
@@ -45,6 +45,20 @@ Measures are numbered from 1, in playback order:
   {"measure": 9, "time": 17.25},
   {"measure": 17, "time": 36.80},
   {"end": 41.50}
+]
+```
+
+For a ritardando, pin it note by note with `"note"`, which counts the attacks inside the measure
+(1 is the downbeat). The intervals between attacks grow gradually, so one anchor per note keeps the
+cursor on every note instead of spreading them evenly:
+
+```json
+[
+  {"measure": 1,  "time": 0.02},
+  {"measure": 40, "note": 1, "time": 63.855},
+  {"measure": 40, "note": 2, "time": 64.174},
+  {"measure": 40, "note": 3, "time": 64.499},
+  {"measure": 41, "note": 1, "time": 66.183}
 ]
 ```
 
@@ -73,6 +87,8 @@ Early version (0.1). Tested with a synthetic one-staff example; scores with seve
 tuplets, repeats and multi-movement files have **not** been exercised yet, so expect rough edges.
 Known limits:
 
+- Verovio plays the score at its written tempo: it ignores text such as *morendo* or *rit.* and
+  lengthens no fermata. A DAW or MuseScore export that slows down there needs anchors.
 - Repeats follow Verovio's playback order; if your recording does not play them, use anchors.
 - Pages are fixed-size: very dense scores need a smaller `--scale`.
 - Sync is manual (anchors). See [docs/ROADMAP.md](docs/ROADMAP.md) for planned automation and the

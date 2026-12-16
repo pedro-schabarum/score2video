@@ -42,18 +42,41 @@ class TimeWarp:
         return interp(score_time, self.score_t, self.audio_t)
 
 
-def load_anchors(path: str | Path) -> list[tuple[str | int, float]]:
-    """Read a JSON list like [{"measure": 1, "time": 0.4}, {"measure": 9, "time": 17.2},
-    {"end": 41.0}]. Measures are numbered from 1 in playback order."""
-    anchors: list[tuple[str | int, float]] = []
+@dataclass(frozen=True)
+class Anchor:
+    """Pins one moment of the score to an audio time (in seconds)."""
+
+    time: float
+    measure: int | None = None  # 1-based, playback order; None means the end of the piece
+    note: int = 1  # 1-based: which attack of the measure (1 = the downbeat)
+
+
+def load_anchors(path: str | Path) -> list[Anchor]:
+    """Read a JSON list such as
+    [{"measure": 1, "time": 0.4}, {"measure": 40, "note": 3, "time": 64.5}, {"end": 70.0}].
+    `note` counts the attacks inside the measure, so a ritardando can be pinned note by note."""
+    anchors: list[Anchor] = []
     for item in json.loads(Path(path).read_text()):
         if "measure" in item:
-            anchors.append((int(item["measure"]), float(item["time"])))
+            anchors.append(
+                Anchor(float(item["time"]), int(item["measure"]), int(item.get("note", 1)))
+            )
         elif "end" in item:
-            anchors.append(("end", float(item["end"])))
+            anchors.append(Anchor(float(item["end"])))
         else:
             raise ValueError(f"bad anchor: {item!r}")
     return anchors
+
+
+def _attack_times(score: Score) -> list[list[float]]:
+    """Score time of every attack, grouped by measure (playback order)."""
+    measures: list[list[float]] = []
+    for event in score.events:
+        if event.measure_id:
+            measures.append([])
+        if event.on and measures and (not measures[-1] or event.t > measures[-1][-1]):
+            measures[-1].append(event.t)
+    return measures
 
 
 def build_warp(
@@ -62,20 +85,25 @@ def build_warp(
     audio_duration: float | None = None,
     offset: float = 0.0,
     fit: bool = False,
-    anchors: list[tuple[str | int, float]] | None = None,
+    anchors: list[Anchor] | None = None,
 ) -> TimeWarp:
     """Default: audio follows the written tempo, starting `offset` seconds in.
     `fit`: stretch the score to span the audio exactly. `anchors`: fine sync, overrides both."""
     if anchors:
-        measure_start = [e.t for e in score.events if e.measure_id]
+        attacks = _attack_times(score)
         pairs: list[tuple[float, float]] = []
-        for key, audio_s in anchors:
-            if key == "end":
-                pairs.append((score.duration, audio_s))
-            else:
-                if not 1 <= key <= len(measure_start):
-                    raise ValueError(f"anchor measure {key} out of range 1..{len(measure_start)}")
-                pairs.append((measure_start[key - 1], audio_s))
+        for a in anchors:
+            if a.measure is None:
+                pairs.append((score.duration, a.time))
+                continue
+            if not 1 <= a.measure <= len(attacks):
+                raise ValueError(f"anchor measure {a.measure} out of range 1..{len(attacks)}")
+            times = attacks[a.measure - 1]
+            if not 1 <= a.note <= len(times):
+                raise ValueError(
+                    f"anchor note {a.note} out of range: measure {a.measure} has {len(times)}"
+                )
+            pairs.append((times[a.note - 1], a.time))
         pairs.sort()
         return TimeWarp([p[0] for p in pairs], [p[1] for p in pairs])
 

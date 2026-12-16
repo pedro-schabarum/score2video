@@ -29,9 +29,11 @@ The point of this phase is the backend plumbing around the existing core, not ne
 
 ## Phase 3: assisted synchronisation (classical signal processing, no ML)
 
-- Suggest anchors automatically: render the score to audio with a synth, compute chroma features of
-  both signals and align them with dynamic time warping (DTW). Output an `anchors.json` the user can
-  correct by hand.
+- Suggest anchors automatically by matching each score attack to a detected audio onset, with the
+  tempo allowed to change only smoothly (dynamic programming over the sequence of attacks), and the
+  final chord anchored on the strongest onset before the sound decays. Output an `anchors.json` the
+  user can correct by hand. Chroma-based DTW alone is not accurate enough inside a ritardando: on a
+  real piece it missed measure starts by 0.2 to 0.5 s.
 - A simple web page to drag anchors over a waveform.
 
 ## Phase 4: scores and polish
