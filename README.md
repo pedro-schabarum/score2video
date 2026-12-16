@@ -22,6 +22,24 @@ Check the look and the sync on a single frame before rendering everything:
 score2video render score.musicxml recording.mp3 --preview 12.5 -o frame.png   # frame at 12.5 s
 ```
 
+### Cinematic style
+
+`--style cinematic` gives the "dark film" look: the artwork behind the score blurred, darkened and
+vignetted with a slow zoom and light grain; staves at half opacity; every note appearing at its
+attack with a warm glow that settles to ice white; a soft golden light travelling along the staves;
+a 0.6 s crossfade between screens (one staff system per screen) and fades in and out. Text is set in
+IM Fell English (bundled, SIL Open Font License).
+
+```bash
+score2video render score.musicxml recording.mp3 --style cinematic \
+    --background art.png --title "Flammen" --subtitle "para piano" --author "Pedro Schabarum" \
+    --anchors anchors.json
+```
+
+Without `--background` a dark smoky backdrop is generated. `--scale` defaults to 110 here (80 for the
+plain style); `--auto-layout` works too and keeps one system per screen. Rendering costs about
+0.1 s per frame on two cores.
+
 ### Fast pieces: automatic layout
 
 Few measures per screen reads well in slow music but flips the page every couple of seconds in fast

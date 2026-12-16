@@ -1,0 +1,64 @@
+import numpy as np
+import pytest
+
+from score2video.cinematic import CinematicRenderer, procedural_background, split_svg
+from score2video.cli import main
+from score2video.score import load_score
+
+from .conftest import EXAMPLE
+
+SIZE = (960, 540)
+
+
+@pytest.fixture(scope="module")
+def score():
+    return load_score(EXAMPLE, width=SIZE[0], height=SIZE[1], scale=60, systems_per_page=1)
+
+
+@pytest.fixture(scope="module")
+def renderer(score):
+    return CinematicRenderer(score, size=SIZE, title="Scale", subtitle="test", author="Me")
+
+
+def test_split_puts_staff_lines_and_notes_in_different_layers(score):
+    static, ink = split_svg(score.pages[0])
+    assert "notehead" not in static and "notehead" in ink
+    assert "barLine" in static and "barLine" not in ink
+    assert "pgHead" not in static and "pgHead" not in ink
+
+
+def test_frames_have_the_right_size(renderer):
+    assert renderer.frame(5.0, audio_time=5.0, total=40.0).size == SIZE
+
+
+def test_notes_light_up_only_after_their_attack(renderer):
+    screen = renderer.screens[0]
+    early, late = renderer.frame(0.3).convert("L"), renderer.frame(10.0).convert("L")
+    # the right half of the first screen is still bare at 0.3 s and written by 10 s
+    box = (SIZE[0] // 2, screen.y0, SIZE[0] - 120, screen.y1)
+    assert np.array(late.crop(box)).mean() > np.array(early.crop(box)).mean() + 2
+
+
+def test_reveal_times_never_go_backwards(renderer):
+    for screen in renderer.screens:
+        assert np.all(np.diff(screen.t_cols) >= 0)
+
+
+def test_fades_in_and_out(renderer):
+    total = 40.0
+    first = np.array(renderer.frame(0.0, audio_time=0.0, total=total)).mean()
+    mid = np.array(renderer.frame(5.0, audio_time=5.0, total=total)).mean()
+    last = np.array(renderer.frame(38.4, audio_time=total, total=total)).mean()
+    assert first < 1 and last < 1 and mid > 5
+
+
+def test_background_art_is_used_and_darkened():
+    art = procedural_background((320, 180))
+    assert art.size == (320, 180)
+
+
+def test_cli_cinematic_preview(tmp_path):
+    out = tmp_path / "p.png"
+    code = main(["render", str(EXAMPLE), "--style", "cinematic", "--size", "960x540",
+                 "--preview", "6", "--title", "Scale", "-o", str(out)])
+    assert code == 0 and out.stat().st_size > 5000

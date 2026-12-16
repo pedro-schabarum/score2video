@@ -48,17 +48,18 @@ def choose_layout(
     max_scale: int = 120,
     min_scale: int = 60,
     step: int = 10,
+    systems: tuple[int | None, ...] = (1, 2, None),
 ) -> Layout:
     """First layout (largest notation first) whose short pages last at least `min_page_seconds`.
     If none does, the layout with the longest short pages; `reached_goal` is then False."""
     best: Layout | None = None
     for scale in range(max_scale, min_scale - 1, -step):
-        for systems in (1, 2, None):
+        for n_systems in systems:
             durations = page_durations(
-                path, width=width, height=height, scale=scale, systems_per_page=systems
+                path, width=width, height=height, scale=scale, systems_per_page=n_systems
             )
             short = _short_end(durations)
-            candidate = Layout(scale, systems, short, len(durations), short >= min_page_seconds)
+            candidate = Layout(scale, n_systems, short, len(durations), short >= min_page_seconds)
             if candidate.reached_goal:
                 return candidate
             if best is None or short > best.page_seconds:

@@ -113,7 +113,9 @@ class FrameRenderer:
             self._pages.append(canvas.convert("RGB"))
             self._dy.append(dy)
 
-    def frame(self, score_time: float) -> Image.Image:
+    def frame(
+        self, score_time: float, *, audio_time: float | None = None, total: float | None = None
+    ) -> Image.Image:
         key, x = self.timeline.at(score_time)
         layout = self.layouts[key.page]
         system = layout.systems[key.system]

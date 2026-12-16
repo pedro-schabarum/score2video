@@ -1,0 +1,371 @@
+"""Cinematic style: blurred artwork behind the score, notes that light up as they are played.
+
+What you see, per frame:
+  * the background art, blurred, darkened, with a vignette, a slow zoom and a little film grain;
+  * staves, clefs and barlines at half opacity from the start;
+  * each note appears at its attack with a warm glow that fades to ice white;
+  * a soft golden light that travels along the staves with the music;
+  * a crossfade between screens (one staff system per screen), and fades in and out;
+  * title, subtitle and composer set in IM Fell English (SIL Open Font License, see fonts/).
+
+The notes are not drawn one by one. Verovio's SVG is split into a *static* layer (staff lines,
+clefs, key and time signatures, barlines) and an *ink* layer (everything else). Both are rasterised
+once per screen; a frame only decides, column by column, how much of the ink layer has been
+revealed, and how recently, from the time at which the cursor reaches that column.
+"""
+
+from __future__ import annotations
+
+import copy
+import io
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import resvg_py
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .frames import Timeline, _plain_unicode_glyphs
+from .layout import PageLayout, parse_page
+from .score import Score
+
+SVG = "{http://www.w3.org/2000/svg}"
+FONT_DIR = Path(__file__).parent / "fonts"
+
+ICE = np.array((232, 238, 243), np.float32)  # settled notes, staves
+WARM = np.array((255, 196, 120), np.float32)  # a note that has just sounded
+LIGHT = np.array((246, 232, 200), np.float32)  # golden light that follows the music
+
+STATIC_CLASSES = {"clef", "keySig", "meterSig", "barLine", "grpSym", "mNum", "label", "labelAbbr"}
+STRUCTURE_CLASSES = {"page-margin", "system", "measure", "staff"}
+DROPPED_CLASSES = {"pgHead", "pgFoot"}
+
+STAFF_OPACITY = 0.5
+NOTE_FADE_IN = 0.12  # seconds a note takes to appear
+NOTE_SETTLE = 0.9  # seconds for the warm glow to decay
+NOTE_LEFT = 34  # pixels left of a note's x position where its glyph (and accidental) starts
+GLOW_STRENGTH = 0.85
+LIGHT_ALPHA = 0.17
+LIGHT_SIGMA = 95.0
+CROSSFADE = 0.6  # seconds between screens
+ZOOM = 0.05  # background zoom over the whole piece
+FADE_IN, FADE_OUT = 1.5, 2.0
+
+
+# ---------------------------------------------------------------- splitting the SVG
+
+
+def _kind(el: ET.Element, parent: ET.Element) -> str:
+    """'both', 'static', 'ink' or 'drop': in which layer(s) this element belongs."""
+    tag = el.tag.replace(SVG, "")
+    classes = set(el.get("class", "").split())
+    if tag in {"defs", "style", "desc", "title", "svg"}:
+        return "both"
+    if classes & DROPPED_CLASSES:
+        return "drop"
+    if tag == "g" and classes & STRUCTURE_CLASSES:
+        return "both"
+    if tag == "g" and classes & STATIC_CLASSES:
+        return "static"
+    if tag == "path" and "staff" in set(parent.get("class", "").split()):
+        return "static"  # the five staff lines are direct children of the staff group
+    return "ink"
+
+
+def _prune(el: ET.Element, keep: str) -> None:
+    for child in list(el):
+        kind = _kind(child, el)
+        if kind == "both":
+            _prune(child, keep)
+        elif kind != keep:
+            el.remove(child)
+
+
+def split_svg(svg: str) -> tuple[str, str]:
+    """Split a Verovio page into (static layer, ink layer), both drawn in white."""
+    svg = _plain_unicode_glyphs(svg).replace('color="black"', 'color="white" fill="white"', 1)
+    root = ET.fromstring(svg)
+    out = []
+    for keep in ("static", "ink"):
+        layer = copy.deepcopy(root)
+        _prune(layer, keep)
+        out.append(ET.tostring(layer, encoding="unicode"))
+    return out[0], out[1]
+
+
+def _coverage(svg: str, size: tuple[int, int]) -> np.ndarray:
+    png = resvg_py.svg_to_bytes(svg_string=svg, width=size[0], height=size[1])
+    alpha = np.array(Image.open(io.BytesIO(bytes(png))).convert("RGBA").getchannel("A"))
+    out = np.zeros((size[1], size[0]), np.uint8)  # resvg may round the size by a pixel
+    h, w = min(alpha.shape[0], size[1]), min(alpha.shape[1], size[0])
+    out[:h, :w] = alpha[:h, :w]
+    return out
+
+
+def _shift_rows(a: np.ndarray, dy: int) -> np.ndarray:
+    out = np.zeros_like(a)
+    if dy >= 0:
+        out[dy:] = a[: a.shape[0] - dy]
+    else:
+        out[:dy] = a[-dy:]
+    return out
+
+
+# ---------------------------------------------------------------- one screen
+
+
+@dataclass
+class _Screen:
+    y0: int
+    y1: int  # rows of the band that holds the system
+    static: np.ndarray  # (h, W) uint8 coverage
+    ink: np.ndarray
+    glow: np.ndarray  # blurred ink, for the halo
+    t_cols: np.ndarray  # (W,) score time at which each column is revealed
+    key_x: np.ndarray  # cursor path: x ...
+    key_t: np.ndarray  # ... against time
+    taper: np.ndarray  # (h,) vertical falloff of the travelling light
+    first_t: float
+
+
+def _build_screen(
+    page: int,
+    svg: str,
+    layout: PageLayout,
+    timeline: Timeline,
+    size: tuple[int, int],
+    centre: float,
+) -> _Screen:
+    width, height = size
+    static_svg, ink_svg = split_svg(svg)
+    static, ink = _coverage(static_svg, size), _coverage(ink_svg, size)
+
+    rows = np.where(np.maximum(static, ink).max(axis=1) > 20)[0]
+    dy = round(height * centre - (rows[0] + rows[-1]) / 2) if len(rows) else 0
+    static, ink = _shift_rows(static, dy), _shift_rows(ink, dy)
+    y0 = max(int(rows[0] + dy) - 24, 0) if len(rows) else 0
+    y1 = min(int(rows[-1] + dy) + 24, height) if len(rows) else height
+
+    band_ink = ink[y0:y1]
+    glow = np.array(
+        Image.fromarray(band_ink).filter(ImageFilter.GaussianBlur(radius=max(height / 130, 4)))
+    )
+    glow = np.clip(glow.astype(np.float32) * 2.2, 0, 255).astype(np.uint8)
+
+    xs: list[float] = []
+    ts: list[float] = []
+    for key in timeline.keys:
+        if key.page == page and (not xs or (key.x > xs[-1] + 0.5 and key.t > ts[-1])):
+            xs.append(key.x)
+            ts.append(key.t)
+    # a note is revealed whole: every column from just left of its notehead gets its attack time
+    edges = np.array(xs) - NOTE_LEFT
+    idx = np.searchsorted(edges, np.arange(width), side="right") - 1
+    t_cols = np.where(idx >= 0, np.array(ts)[np.maximum(idx, 0)], ts[0] - 10.0)
+    h = y1 - y0
+    return _Screen(
+        y0=y0,
+        y1=y1,
+        static=static[y0:y1],
+        ink=band_ink,
+        glow=glow,
+        t_cols=t_cols,
+        key_x=np.array(xs),
+        key_t=np.array(ts),
+        taper=np.sin(np.linspace(0.0, np.pi, h)) ** 0.6,
+        first_t=ts[0],
+    )
+
+
+# ---------------------------------------------------------------- background and text
+
+
+def procedural_background(size: tuple[int, int], seed: int = 7) -> Image.Image:
+    """A dark, slightly warm, smoky backdrop for when no artwork is given."""
+    rng = np.random.default_rng(seed)
+    w, h = size
+    noise = np.zeros((h, w), np.float32)
+    for scale, weight in ((8, 0.55), (24, 0.3), (64, 0.15)):
+        small = rng.random((h // scale + 2, w // scale + 2)).astype(np.float32)
+        noise += weight * np.array(
+            Image.fromarray((small * 255).astype(np.uint8)).resize((w, h), Image.BICUBIC),
+            np.float32,
+        ) / 255
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    radial = 1 - np.clip(np.hypot((xx - w / 2) / (w / 2), (yy - h * 0.6) / (h / 2)), 0, 1.4) / 1.4
+    level = np.clip(0.25 + 0.55 * radial * (0.5 + noise), 0, 1)
+    rgb = np.stack([level * 0.9, level * 0.62, level * 0.5], axis=-1)
+    return Image.fromarray((rgb * 255).astype(np.uint8))
+
+
+def _prepare_background(art: Image.Image | None, size: tuple[int, int]) -> Image.Image:
+    """Cover-fit, blur, darken to ~30% and add a vignette."""
+    w, h = size
+    art = (art or procedural_background(size)).convert("RGB")
+    scale = max(w / art.width, h / art.height)
+    art = art.resize((round(art.width * scale), round(art.height * scale)), Image.LANCZOS)
+    left, top = (art.width - w) // 2, (art.height - h) // 2
+    art = art.crop((left, top, left + w, top + h))
+    art = art.filter(ImageFilter.GaussianBlur(radius=h / 75))
+    pixels = np.array(art, np.float32) * 0.30
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dist = np.hypot((xx - w / 2) / (w / 2), (yy - h / 2) / (h / 2))
+    vignette = 1.0 - 0.65 * np.clip((dist - 0.35) / 0.95, 0, 1) ** 1.6
+    return Image.fromarray(np.clip(pixels * vignette[..., None], 0, 255).astype(np.uint8))
+
+
+def _text_layer(
+    size: tuple[int, int], title: str, subtitle: str, author: str
+) -> tuple[slice, np.ndarray, np.ndarray] | None:
+    """Premade title block: (rows, rgb, alpha) covering only the rows that hold text."""
+    w, h = size
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+
+    def draw_centered(text, font, y, alpha, spacing=0.0):
+        for target, fill in ((shadow, (0, 0, 0, 200)), (layer, (*map(int, ICE), alpha))):
+            d = ImageDraw.Draw(target)
+            widths = [font.getlength(c) + spacing for c in text]
+            x = (w - sum(widths) + spacing) / 2
+            for ch, adv in zip(text, widths):
+                d.text((x, y), ch, font=font, fill=fill, anchor="ls")
+                x += adv
+
+    def font(name, size_px):
+        return ImageFont.truetype(str(FONT_DIR / name), round(size_px))
+
+    if title:
+        draw_centered(title, font("IMFellEnglish-Regular.ttf", h * 0.075), h * 0.115, 240)
+    if subtitle:
+        draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.036), h * 0.17, 190)
+    if author:
+        draw_centered(
+            author.upper(), font("IMFellEnglishSC-Regular.ttf", h * 0.03), h * 0.955, 200,
+            spacing=h * 0.006,
+        )
+    if not (title or subtitle or author):
+        return None
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=h / 160))
+    layer = Image.alpha_composite(shadow, layer)
+    data = np.array(layer)
+    rows = np.where(data[..., 3].max(axis=1) > 0)[0]
+    sl = slice(int(rows[0]), int(rows[-1]) + 1)
+    return sl, data[sl, :, :3].astype(np.float32), data[sl, :, 3:].astype(np.float32) / 255
+
+
+# ---------------------------------------------------------------- the renderer
+
+
+class CinematicRenderer:
+    """Same interface as `FrameRenderer`: `frame(score_time, audio_time=..., total=...)`."""
+
+    def __init__(
+        self,
+        score: Score,
+        *,
+        size: tuple[int, int] = (1920, 1080),
+        background: Image.Image | None = None,
+        title: str = "",
+        subtitle: str = "",
+        author: str = "",
+        centre: float = 0.53,
+    ) -> None:
+        self.size = size
+        layouts = [parse_page(svg) for svg in score.pages]
+        if any(len(layout.systems) != 1 for layout in layouts):
+            raise ValueError("the cinematic style needs one staff system per screen")
+        self.timeline = Timeline(score, layouts)
+        self.screens = [
+            _build_screen(i, svg, layouts[i], self.timeline, size, centre)
+            for i, svg in enumerate(score.pages)
+        ]
+        self._background = _prepare_background(background, size)
+        self._text = _text_layer(size, title, subtitle, author)
+        rng = np.random.default_rng(3)
+        self._grain = [
+            np.rint(rng.normal(0, 2.2, (size[1], size[0], 1))).astype(np.int16) for _ in range(6)
+        ]
+        self._tick = 0
+
+    # -- pieces of a frame
+
+    def _zoomed_background(self, progress: float) -> np.ndarray:
+        w, h = self.size
+        z = 1 + ZOOM * min(max(progress, 0.0), 1.0)
+        box = ((w - w / z) / 2, (h - h / z) / 2, (w + w / z) / 2, (h + h / z) / 2)
+        return np.array(self._background.resize(self.size, Image.BILINEAR, box=box))
+
+    def _screen_on(self, bg: np.ndarray, index: int, t: float) -> np.ndarray:
+        """The background with screen `index` drawn at score time `t`."""
+        s = self.screens[index]
+        out = bg.copy()
+        band = out[s.y0 : s.y1].astype(np.float32)
+
+        band += (ICE - band) * (s.static.astype(np.float32)[..., None] * (STAFF_OPACITY / 255))
+
+        settled = int(np.searchsorted(s.t_cols, t - NOTE_SETTLE, side="right"))
+        shown = int(np.searchsorted(s.t_cols, t, side="right"))
+        if settled > 0:
+            seg = band[:, :settled]
+            seg += (ICE - seg) * (s.ink[:, :settled].astype(np.float32)[..., None] / 255)
+        if shown > settled:
+            age = t - s.t_cols[settled:shown]
+            appear = np.clip(age / NOTE_FADE_IN, 0, 1)
+            warmth = np.clip(1 - age / NOTE_SETTLE, 0, 1) ** 1.5
+            colour = ICE + (WARM - ICE) * warmth[:, None]
+            seg = band[:, settled:shown]
+            cover = s.ink[:, settled:shown].astype(np.float32) / 255 * appear
+            seg += (colour[None] - seg) * cover[..., None]
+            halo = s.glow[:, settled:shown].astype(np.float32) / 255 * (warmth * GLOW_STRENGTH)
+            seg += halo[..., None] * WARM
+
+        x = float(np.interp(t, s.key_t, s.key_x))
+        x0, x1 = max(int(x - 3 * LIGHT_SIGMA), 0), min(int(x + 3 * LIGHT_SIGMA), self.size[0])
+        if x1 > x0:
+            profile = np.exp(-(((np.arange(x0, x1) - x) / LIGHT_SIGMA) ** 2)) * LIGHT_ALPHA
+            seg = band[:, x0:x1]
+            seg += (LIGHT - seg) * (s.taper[:, None] * profile[None, :])[..., None]
+
+        out[s.y0 : s.y1] = np.clip(band, 0, 255).astype(np.uint8)
+        return out
+
+    def _which_screens(self, t: float) -> tuple[int, int, float]:
+        """(screen shown, screen fading in, how far the crossfade is, 0 to 1)."""
+        key, _ = self.timeline.at(t)
+        for nxt in range(1, len(self.screens)):
+            start = self.screens[nxt].first_t
+            if abs(t - start) <= CROSSFADE / 2:
+                return nxt - 1, nxt, (t - (start - CROSSFADE / 2)) / CROSSFADE
+        return key.page, key.page, 0.0
+
+    def frame(
+        self, score_time: float, *, audio_time: float | None = None, total: float | None = None
+    ) -> Image.Image:
+        audio_time = score_time if audio_time is None else audio_time
+        progress = audio_time / total if total else 0.0
+        bg = self._zoomed_background(progress)
+
+        first, second, mix = self._which_screens(score_time)
+        out = self._screen_on(bg, first, score_time)
+        if second != first:
+            other = self._screen_on(bg, second, score_time)
+            out = (out.astype(np.float32) * (1 - mix) + other.astype(np.float32) * mix).astype(
+                np.uint8
+            )
+
+        if self._text:
+            rows, rgb, alpha = self._text
+            region = out[rows].astype(np.float32)
+            out[rows] = np.clip(region * (1 - alpha) + rgb * alpha, 0, 255).astype(np.uint8)
+
+        self._tick += 1
+        grained = out.astype(np.int16) + self._grain[self._tick % len(self._grain)]
+        out = np.clip(grained, 0, 255).astype(np.uint8)
+
+        fade = min(audio_time / FADE_IN, 1.0)
+        if total:
+            fade = min(fade, max((total - audio_time) / FADE_OUT, 0.0))
+        if fade < 1.0:
+            out = (out.astype(np.float32) * max(fade, 0.0)).astype(np.uint8)
+        return Image.fromarray(out)

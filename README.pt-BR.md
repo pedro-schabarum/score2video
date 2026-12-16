@@ -16,6 +16,21 @@ score2video render examples/scale.musicxml gravacao.mp3 -o saida.mp4
 
 Para conferir a aparência e a sincronia em um quadro só: `--preview 12.5 -o quadro.png`.
 
+### Estilo cinematográfico
+
+`--style cinematic`: fundo com a arte da obra desfocada e escurecida (vinheta, zoom lento, grão leve),
+pautas a 50%, cada nota surge no ataque com brilho quente que decai para branco-gelo, luz dourada
+percorrendo as pautas, crossfade de 0,6 s entre telas (um sistema por tela) e fade in/out. Fonte
+IM Fell English (incluída, licença OFL).
+
+```bash
+score2video render partitura.musicxml gravacao.mp3 --style cinematic \
+    --background arte.png --title "Flammen" --subtitle "para piano" --author "Pedro Schabarum" \
+    --anchors anchors.json
+```
+
+Sem `--background` é gerado um fundo escuro esfumaçado.
+
 ## Sincronia com uma gravação real
 
 | Situação | Opção |

@@ -13,6 +13,7 @@ dependencies = [
     "verovio>=5.0",
     "resvg-py>=0.5",
     "pillow>=10.0",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,9 @@ score2video = "score2video.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+score2video = ["fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

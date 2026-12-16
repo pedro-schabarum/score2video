@@ -7,8 +7,11 @@ import math
 import sys
 from pathlib import Path
 
+from PIL import Image
+
 from . import __version__
 from .autolayout import choose_layout
+from .cinematic import CinematicRenderer
 from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
 from .score import load_score
@@ -33,6 +36,11 @@ def _info(args: argparse.Namespace) -> int:
 
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
+    cinematic = args.style == "cinematic"
+    if args.scale is None:
+        args.scale = 110 if cinematic else 80
+    if cinematic:
+        args.systems_per_page = 1
     if args.auto_layout:
         layout = choose_layout(
             args.score,
@@ -40,6 +48,7 @@ def _render(args: argparse.Namespace) -> int:
             height=height,
             min_page_seconds=args.min_page_seconds,
             min_scale=args.min_scale,
+            systems=(1,) if cinematic else (1, 2, None),
         )
         args.scale, args.systems_per_page = layout.scale, layout.systems_per_page
         print(f"layout: {layout.describe()}", file=sys.stderr)
@@ -56,13 +65,24 @@ def _render(args: argparse.Namespace) -> int:
         scale=args.scale,
         systems_per_page=args.systems_per_page,
     )
-    renderer = FrameRenderer(
-        score,
-        size=args.size,
-        theme=args.theme,
-        accent=args.accent,
-        center=bool(args.systems_per_page),
-    )
+    if cinematic:
+        art = Image.open(args.background) if args.background else None
+        renderer = CinematicRenderer(
+            score,
+            size=args.size,
+            background=art,
+            title=args.title or "",
+            subtitle=args.subtitle or "",
+            author=args.author or "",
+        )
+    else:
+        renderer = FrameRenderer(
+            score,
+            size=args.size,
+            theme=args.theme,
+            accent=args.accent,
+            center=bool(args.systems_per_page),
+        )
 
     if args.audio:
         require_ffmpeg()
@@ -77,7 +97,10 @@ def _render(args: argparse.Namespace) -> int:
 
     if args.preview is not None:
         out = Path(args.output or "preview.png")
-        renderer.frame(warp.to_score(args.preview)).save(out)
+        total_p = audio_duration or (warp.to_audio(score.duration) + args.tail)
+        renderer.frame(
+            warp.to_score(args.preview), audio_time=args.preview, total=total_p
+        ).save(out)
         print(f"wrote {out}")
         return 0
 
@@ -91,7 +114,8 @@ def _render(args: argparse.Namespace) -> int:
         for n in range(n_frames):
             if n % step == 0:
                 print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
-            yield renderer.frame(warp.to_score(n / args.fps)).tobytes()
+            t = n / args.fps
+            yield renderer.frame(warp.to_score(t), audio_time=t, total=total_s).tobytes()
 
     encode(frames(), size=args.size, fps=args.fps, out=out, audio=args.audio, crf=args.crf)
     print(f"wrote {out} ({n_frames} frames, {total_s:.1f} s)")
@@ -115,7 +139,9 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument("-o", "--output", help="output path (default: <score>.mp4)")
     render.add_argument("--size", type=_size, default=(1920, 1080), help="video size (1920x1080)")
     render.add_argument("--fps", type=int, default=30)
-    render.add_argument("--scale", type=int, default=80, help="notation size in %% (80)")
+    render.add_argument(
+        "--scale", type=int, default=None, help="notation size in %% (plain 80, cinematic 110)"
+    )
     render.add_argument(
         "--systems-per-page", type=int, metavar="N", help="max staff systems on screen at once"
     )
@@ -129,6 +155,12 @@ def main(argv: list[str] | None = None) -> int:
         "--min-page-seconds", type=float, default=5.0, help="shortest page to accept (5)"
     )
     auto.add_argument("--min-scale", type=int, default=60, help="smallest notation size (60)")
+    style = render.add_argument_group("cinematic style")
+    style.add_argument("--style", choices=("plain", "cinematic"), default="plain")
+    style.add_argument("--background", help="artwork behind the score (cinematic; default: smoke)")
+    style.add_argument("--title", help="title at the top (cinematic)")
+    style.add_argument("--subtitle", help="italic line under the title (cinematic)")
+    style.add_argument("--author", help="name at the bottom (cinematic)")
     render.add_argument("--theme", choices=sorted(THEMES), default="light")
     render.add_argument("--accent", help="cursor colour, e.g. '#c0392b'")
     render.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (20)")
