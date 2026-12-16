@@ -7,14 +7,14 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 
-import cairosvg
+import resvg_py
 from PIL import Image, ImageColor, ImageDraw
 
 from .layout import PageLayout, parse_page
 from .score import Score
 
 # Verovio writes metronome notes and the like as SMuFL private-use characters set in a music font
-# it embeds with @font-face, which cairosvg ignores. Swap the common ones for plain Unicode.
+# it embeds with @font-face, which the rasterizer ignores. Swap the common ones for plain Unicode.
 _SMUFL_TEXT = {
     "": "\U0001d15d",  # whole note
     "": "\U0001d15e",  # half note
@@ -28,7 +28,7 @@ _MUSIC_TSPAN = re.compile(r'(<tspan font-family=")\w+(" font-size="\d+px">)([^<]
 def _plain_unicode_glyphs(svg: str) -> str:
     def swap(m: re.Match) -> str:
         text = "".join(_SMUFL_TEXT.get(c, c) for c in m.group(3))
-        return f'{m.group(1)}DejaVu Sans{m.group(2)}{text}{m.group(4)}'
+        return f'{m.group(1)}DejaVu Sans, Segoe UI Symbol, Arial Unicode MS, sans-serif{m.group(2)}{text}{m.group(4)}'
 
     return _MUSIC_TSPAN.sub(swap, svg)
 
@@ -101,10 +101,8 @@ class FrameRenderer:
             svg = _plain_unicode_glyphs(svg)
             ink = palette["ink"]  # strokes use currentColor, glyphs rely on the inherited fill
             svg = svg.replace('color="black"', f'color="{ink}" fill="{ink}"', 1)
-            png = cairosvg.svg2png(
-                bytestring=svg.encode(), output_width=size[0], output_height=size[1]
-            )
-            page = Image.open(io.BytesIO(png)).convert("RGBA")
+            png = resvg_py.svg_to_bytes(svg_string=svg, width=size[0], height=size[1])
+            page = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
             canvas = Image.new("RGBA", size, bg + (255,))
             self._pages.append(Image.alpha_composite(canvas, page).convert("RGB"))
 

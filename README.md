@@ -91,4 +91,4 @@ With Docker: `docker build -t score2video . && docker run --rm -v "$PWD:/work" s
 
 ## License
 
-MIT. Verovio is LGPL-3.0; it is used as a library through its Python bindings.
+MIT. Verovio is LGPL-3.0 and is used as a library through its Python bindings. SVG rasterisation uses `resvg-py` (a wrapper around resvg), which installs with `pip` alone on Windows, macOS and Linux.
