@@ -81,8 +81,12 @@ score2video render score.musicxml recording.mp3 --auto-sync        # or find the
 
 `sync` prints how many attacks were matched, the lead-in, and the largest drift from the written
 tempo; it warns when too many attacks are left unmatched. Only anchors that the others cannot
-reproduce within `--tolerance` (30 ms) are kept. On *Flammen* (MuseScore audio, with a *morendo* and
-a fermata) it lands within 24 ms of anchors measured by hand. It has been tried on synthesised
+reproduce within `--tolerance` (30 ms) are kept. It copes with a gradual ritardando, a held final
+chord and a fermata in the middle of the piece, where the next attack comes seconds late. On
+*Flammen* (MuseScore audio, with a *morendo*) it ends up within about 55 ms of anchors measured by
+hand, a nearly constant 25 ms later, which is where the piano sample really starts to sound.
+`examples/make_rubato.py` generates a test piece and a recording played with accelerando,
+ritardando and a 3 s fermata, and the tests check that every attack is found within 60 ms. It has been tried on synthesised
 audio only: recordings of a human performance, with noise and pedal, are the next thing to test, so
 always check a few frames with `--preview` before rendering.
 

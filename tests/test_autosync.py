@@ -74,3 +74,35 @@ def test_wav_is_read_without_ffmpeg(tmp_path):
         w.writeframes((np.sin(np.arange(SR) / 10) * 12000).astype(np.int16).tobytes())
     y = decode_mono(path)
     assert len(y) == SR and abs(float(y.max()) - 12000 / 32768) < 0.01
+
+
+def _rubato(tmp_path):
+    """The example piece and a recording that is played with rubato, accelerando and fermatas."""
+    import importlib.util
+
+    path = EXAMPLE.parent / "make_rubato.py"
+    spec = importlib.util.spec_from_file_location("make_rubato", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    xml, events = module.build()
+    (tmp_path / "rubato.musicxml").write_text(xml, encoding="utf-8")
+    module.synthesise(events, tmp_path / "rubato.wav")
+    return module, tmp_path / "rubato.musicxml", tmp_path / "rubato.wav"
+
+
+def test_sync_follows_accelerando_ritardando_and_a_long_fermata(tmp_path):
+    module, xml, wav = _rubato(tmp_path)
+    score = load_score(xml)
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    truth = np.array([module.performed_time(t * module.WRITTEN_TEMPO / 60) + 0.35 for t in attacks])
+
+    # as written, the video would drift by seconds: that is what the sync has to fix
+    written = np.abs(attacks - truth)
+    assert written.max() > 3
+
+    result = suggest_anchors(score, wav)
+    assert result.matched == result.total  # every attack, including after the 3 s hold
+    assert len(result.anchors) < result.total / 4
+    fitted = build_warp(score, anchors=result.anchors)
+    error = np.array([fitted.to_audio(t) for t in attacks]) - truth
+    assert np.abs(error).max() < 0.06

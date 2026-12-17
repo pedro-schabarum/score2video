@@ -54,8 +54,12 @@ score2video render partitura.musicxml gravacao.mp3 --auto-sync      # ou acha os
 
 O `sync` mostra quantos ataques casaram, a entrada e o maior desvio do andamento escrito, e avisa se
 muitos ficaram sem par. Só ficam os anchors que os demais não reproduzem dentro de `--tolerance`
-(30 ms). No *Flammen* (áudio do MuseScore, com *morendo* e fermata) o resultado ficou a até 24 ms dos
-anchors medidos na mão. Só foi testado com áudio sintetizado; gravações de execução humana ainda
+(30 ms). Acompanha ritardando gradual, acorde final segurado e fermata no meio da peça (quando o próximo
+ataque vem segundos depois). No *Flammen* (áudio do MuseScore, com *morendo*) o resultado ficou a
+até ~55 ms dos anchors medidos na mão, quase sempre 25 ms depois, que é onde a nota do piano
+realmente começa a soar. `examples/make_rubato.py` gera uma peça de teste e uma gravação tocada
+com accelerando, ritardando e fermata de 3 s, e os testes conferem que cada ataque é achado em até
+60 ms. Só foi testado com áudio sintetizado; gravações de execução humana ainda
 precisam ser testadas, então confira alguns quadros com `--preview` antes de renderizar tudo.
 
 

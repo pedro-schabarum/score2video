@@ -26,6 +26,7 @@ from .score import Score
 from .sync import Anchor, _attack_times
 
 SR = 22050
+REFINE_BACK, REFINE_FORWARD = 0.03, 0.08  # seconds an onset may be moved by the refinement
 N_FFT = 2048
 HOP = 256
 
@@ -92,8 +93,39 @@ def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
     denom = a - 2 * b + c
     shift = np.where(np.abs(denom) > 1e-9, 0.5 * (a - c) / np.where(denom == 0, 1, denom), 0.0)
     times = (k + np.clip(shift, -0.5, 0.5)) * HOP / sr + N_FFT * 0.25 / sr
+    times = _refine(y, times, sr)
     strength = smooth[k] / max(float(np.percentile(smooth[k], 90)), 1e-9)
     return Onsets(times, np.clip(strength, 0, 1))
+
+
+def _refine(y: np.ndarray, times: np.ndarray, sr: int) -> np.ndarray:
+    """Correct the systematic lateness or earliness of the detected onsets.
+
+    The spectral flux peak is only good to about a window length, and it comes early for low
+    notes. For each onset the amplitude envelope tells when the level really starts to climb;
+    the median of those moves is applied to every onset. A single shift (not one per note) keeps
+    the onsets as regular as the detector made them, which is what keeps the anchors few."""
+    box = max(int(0.004 * sr), 1)
+    env = np.convolve(np.abs(y), np.ones(box) / box, mode="same")
+    moves = []
+    for t in times:
+        a, b = int((t - 0.10) * sr), int((t + 0.06) * sr)
+        if a < 0 or b > len(env):
+            continue
+        seg = env[a:b]
+        lead = int(0.06 * sr)
+        base = float(seg[: int(0.05 * sr)].min())  # what was sounding before the attack
+        peak = float(seg[lead:].max())
+        if peak <= base * 1.3 + 1e-6:
+            continue
+        top = int(np.argmax(seg[lead:])) + lead
+        below = np.nonzero(seg[:top] <= base + 0.2 * (peak - base))[0]
+        if len(below):
+            moves.append((a + below[-1] + 1) / sr - t)
+    if len(moves) < 5:
+        return times
+    shift = float(np.clip(np.median(moves), -REFINE_BACK, REFINE_FORWARD))
+    return times + shift
 
 
 # ------------------------------------------------------------------ matching
@@ -102,6 +134,8 @@ SKIP_COST = 4.0  # an unmatched score attack, in units of 50 ms of misplacement
 MAX_SKIP = 3  # score attacks that may be skipped in a row
 WINDOW = 0.35  # seconds around the predicted position where an onset may match
 SIGMA = 0.05
+HOLD_COST = 7.0  # a held note (fermata, breath): the next attack comes late, by any amount
+MAX_HOLD = 8.0  # seconds of extra waiting that a hold may add
 
 
 @dataclass(frozen=True)
@@ -141,6 +175,13 @@ def _viterbi(
                         weight = ds / (ds + 0.6)
                         new_rate = float(np.clip(rate + weight * (observed - rate), 0.4, 2.5))
                         states[i][j] = (cost, (p, jp), new_rate)
+                if back == 1:  # held: the next attack is later than any tempo could explain
+                    end = np.searchsorted(times, pred + MAX_HOLD)
+                    for j in range(max(hi, jp + 1), end):
+                        cost = cost_p + HOLD_COST - 0.5 * onsets.strength[j]
+                        cur = states[i].get(j)
+                        if cur is None or cost < cur[0]:
+                            states[i][j] = (cost, (p, jp), rate)  # the tempo is not changed by it
 
     best: tuple[float, int, int] | None = None
     for i in range(max(n - MAX_SKIP - 1, 0), n):
