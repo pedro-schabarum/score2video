@@ -69,3 +69,15 @@ def test_clefs_and_key_signatures_are_drawn(score):
     from score2video.cinematic import _coverage
 
     assert _coverage(static, SIZE)[:, : SIZE[0] // 4].max() > 100
+
+
+def test_pop_reveal_boundaries_never_go_backwards_and_render(score):
+    r = CinematicRenderer(score, size=SIZE, reveal="pop", glow=2)
+    for screen in r.screens:
+        assert np.all(np.diff(screen.t_pop) >= 0)
+    assert r.frame(5.0, audio_time=5.0, total=40.0).size == SIZE
+
+
+def test_reveal_must_be_known(score):
+    with pytest.raises(ValueError):
+        CinematicRenderer(score, size=SIZE, reveal="slide")

@@ -75,6 +75,7 @@ def _render(args: argparse.Namespace) -> int:
             subtitle=args.subtitle or "",
             author=args.author or "",
             glow=args.glow,
+            reveal=args.reveal,
         )
     else:
         renderer = FrameRenderer(
@@ -162,6 +163,12 @@ def main(argv: list[str] | None = None) -> int:
     style.add_argument("--title", help="title at the top (cinematic)")
     style.add_argument("--subtitle", help="italic line under the title (cinematic)")
     style.add_argument("--author", help="name at the bottom (cinematic)")
+    style.add_argument(
+        "--reveal",
+        choices=("wipe", "pop"),
+        default="wipe",
+        help="how notes appear (cinematic): wipe = smooth left to right, pop = each note whole",
+    )
     style.add_argument(
         "--glow",
         type=float,

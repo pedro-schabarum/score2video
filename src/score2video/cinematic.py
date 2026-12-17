@@ -44,6 +44,8 @@ DROPPED_CLASSES = {"pgHead", "pgFoot"}
 
 STAFF_OPACITY = 0.5
 WIPE_AHEAD = 45  # pixels: the reveal edge runs this far to the right of the note position
+POP_FADE = 0.09  # seconds a note takes to fade in with --reveal pop
+POP_REACH = 40  # pixels left of a note's position that may belong to it (accidentals, chords)
 WIPE_SOFT = 80  # pixels: width of the soft edge, so a note is never cut by a hard line
 NOTE_SETTLE = 0.9  # seconds for the warm glow to decay
 NOTE_LEFT = 34  # pixels left of a note's x position where its glyph (and accidental) starts
@@ -126,7 +128,8 @@ class _Screen:
     static: np.ndarray  # (h, W) uint8 coverage
     ink: np.ndarray
     glow: np.ndarray  # blurred ink, for the halo
-    t_cols: np.ndarray  # (W,) score time at which each column is revealed
+    t_cols: np.ndarray  # (W,) score time at which each column is revealed (wipe)
+    t_pop: np.ndarray  # (W,) same for --reveal pop: boundaries sit in the gaps between notes
     key_x: np.ndarray  # cursor path: x ...
     key_t: np.ndarray  # ... against time
     taper: np.ndarray  # (h,) vertical falloff of the travelling light
@@ -170,6 +173,19 @@ def _build_screen(
     edges = np.array(xs) - NOTE_LEFT
     idx = np.searchsorted(edges, np.arange(width), side="right") - 1
     t_cols = np.where(idx >= 0, np.array(ts)[np.maximum(idx, 0)], ts[0] - 10.0)
+    # pop: cut between notes, at the emptiest column near the middle of each gap, so no note is split
+    ink_per_col = band_ink.astype(np.float32).sum(axis=0)
+    bounds = []
+    for i, x in enumerate(xs):
+        gap = x - xs[i - 1] if i else 10_000.0
+        target = x - min(gap / 2, POP_REACH)
+        lo, hi = max(int(target) - 14, 0), min(int(target) + 15, width)
+        near = np.arange(lo, hi)
+        score = ink_per_col[lo:hi] + 0.02 * np.abs(near - target)  # prefer empty, then close
+        bounds.append(float(near[int(np.argmin(score))]) if hi > lo else target)
+    bounds = np.maximum.accumulate(np.array(bounds))
+    pidx = np.searchsorted(bounds, np.arange(width), side="right") - 1
+    t_pop = np.where(pidx >= 0, np.array(ts)[np.maximum(pidx, 0)], ts[0] - 10.0)
     h = y1 - y0
     return _Screen(
         y0=y0,
@@ -178,6 +194,7 @@ def _build_screen(
         ink=band_ink,
         glow=glow,
         t_cols=t_cols,
+        t_pop=t_pop,
         key_x=np.array(xs),
         key_t=np.array(ts),
         taper=np.sin(np.linspace(0.0, np.pi, h)) ** 0.6,
@@ -287,7 +304,11 @@ class CinematicRenderer:
         author: str = "",
         centre: float = 0.53,
         glow: float = 1.0,
+        reveal: str = "wipe",
     ) -> None:
+        if reveal not in {"wipe", "pop"}:
+            raise ValueError("reveal must be 'wipe' or 'pop'")
+        self.reveal = reveal
         self.size = size
         self.glow = max(glow, 0.0)  # 1 = default; 2 or more makes each note flash as it appears
         self.settle = NOTE_SETTLE * max(1 + 0.4 * (self.glow - 1), 0.4)
@@ -323,19 +344,24 @@ class CinematicRenderer:
 
         band += (ICE - band) * (s.static.astype(np.float32)[..., None] * (STAFF_OPACITY / 255))
 
+        pop = self.reveal == "pop"
+        tc = s.t_pop if pop else s.t_cols
         edge = float(np.interp(t, s.key_t, s.key_x)) + WIPE_AHEAD
-        settled = int(np.searchsorted(s.t_cols, t - self.settle, side="right"))
-        shown = max(
-            int(np.searchsorted(s.t_cols, t, side="right")), min(int(edge) + 1, self.size[0])
-        )
+        settled = int(np.searchsorted(tc, t - self.settle, side="right"))
+        shown = int(np.searchsorted(tc, t, side="right"))
+        if not pop:
+            shown = max(shown, min(int(edge) + 1, self.size[0]))
         settled = min(settled, shown)
         if settled > 0:
             seg = band[:, :settled]
             seg += (ICE - seg) * (s.ink[:, :settled].astype(np.float32)[..., None] / 255)
         if shown > settled:
             cols = np.arange(settled, shown)
-            appear = np.clip((edge - cols) / WIPE_SOFT, 0, 1)  # soft wipe, left to right
-            age = t - s.t_cols[settled:shown]
+            age = t - tc[settled:shown]
+            if pop:
+                appear = np.clip(age / POP_FADE, 0, 1)  # the whole note, all at once
+            else:
+                appear = np.clip((edge - cols) / WIPE_SOFT, 0, 1)  # soft wipe, left to right
             warmth = np.clip(1 - age / self.settle, 0, 1) ** 1.5
             colour = ICE + (WARM - ICE) * warmth[:, None]
             if self.glow > 1:  # a white-hot flash in the first instants of the note
