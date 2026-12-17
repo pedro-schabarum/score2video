@@ -78,6 +78,7 @@ def _make_renderer(score, opts: dict):
             author=opts["author"],
             glow=opts["glow"],
             reveal=opts["reveal"],
+            intro=opts["intro"],
         )
     return FrameRenderer(
         score,
@@ -92,16 +93,20 @@ def _make_renderer(score, opts: dict):
 _WORKER: dict = {}
 
 
-def _worker_init(score, opts, warp, fps, total):
+def _worker_init(score, opts, warp, fps, total, intro):
     cv2.setNumThreads(1)  # the processes are the parallelism
-    _WORKER.update(renderer=_make_renderer(score, opts), warp=warp, fps=fps, total=total)
+    _WORKER.update(
+        renderer=_make_renderer(score, opts), warp=warp, fps=fps, total=total, intro=intro
+    )
 
 
 def _worker_frames(span: tuple[int, int]) -> list[bytes]:
-    renderer, warp, fps, total = (_WORKER[k] for k in ("renderer", "warp", "fps", "total"))
+    renderer, warp, fps, total, intro = (
+        _WORKER[k] for k in ("renderer", "warp", "fps", "total", "intro")
+    )
     out = []
     for n in range(*span):
-        t = n / fps
+        t = n / fps - intro  # audio time: negative while the opening card is up
         out.append(renderer.frame(warp.to_score(t), audio_time=t, total=total).tobytes())
     return out
 
@@ -111,6 +116,8 @@ def _render(args: argparse.Namespace) -> int:
     cinematic = args.style == "cinematic"
     if args.scale is None:
         args.scale = 110 if cinematic else 80
+    if args.intro and not cinematic:
+        raise ValueError("--intro needs --style cinematic")
     if cinematic:
         args.systems_per_page = 1
     if args.auto_layout:
@@ -146,6 +153,7 @@ def _render(args: argparse.Namespace) -> int:
         "author": args.author or "",
         "glow": args.glow,
         "reveal": args.reveal,
+        "intro": args.intro,
         "theme": args.theme,
         "accent": args.accent,
         "center": bool(args.systems_per_page),
@@ -187,7 +195,7 @@ def _render(args: argparse.Namespace) -> int:
         return 0
 
     require_ffmpeg()
-    total_s = audio_duration or (warp.to_audio(score.duration) + args.tail)
+    total_s = (audio_duration or (warp.to_audio(score.duration) + args.tail)) + args.intro
     n_frames = math.ceil(total_s * args.fps)
     out = Path(args.output or Path(args.score).with_suffix(".mp4"))
 
@@ -200,19 +208,31 @@ def _render(args: argparse.Namespace) -> int:
         for n in range(n_frames):
             if n % max(n_frames // 10, 1) == 0:
                 print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
-            t = n / args.fps
-            yield renderer.frame(warp.to_score(t), audio_time=t, total=total_s).tobytes()
+            t = n / args.fps - args.intro
+            yield renderer.frame(
+                warp.to_score(t), audio_time=t, total=total_s - args.intro
+            ).tobytes()
 
     def frames_parallel():
         spans = [(a, min(a + CHUNK, n_frames)) for a in range(0, n_frames, CHUNK)]
         ctx = multiprocessing.get_context("spawn")  # same everywhere, Windows included
-        with ctx.Pool(jobs, _worker_init, (score, opts, warp, args.fps, total_s)) as pool:
+        with ctx.Pool(
+            jobs, _worker_init, (score, opts, warp, args.fps, total_s - args.intro, args.intro)
+        ) as pool:
             for (first, _), chunk in zip(spans, pool.imap(_worker_frames, spans), strict=True):
                 progress(first)
                 yield from chunk
 
     frames = frames_single if renderer is not None else frames_parallel
-    encode(frames(), size=args.size, fps=args.fps, out=out, audio=args.audio, crf=args.crf)
+    encode(
+        frames(),
+        size=args.size,
+        fps=args.fps,
+        out=out,
+        audio=args.audio,
+        crf=args.crf,
+        audio_delay=args.intro,
+    )
     print(f"wrote {out} ({n_frames} frames, {total_s:.1f} s)")
     return 0
 
@@ -279,6 +299,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=("wipe", "pop"),
         default="wipe",
         help="how notes appear (cinematic): wipe = smooth left to right, pop = each note whole",
+    )
+    style.add_argument(
+        "--intro",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="opening card with the title before the music starts (cinematic; 0 = none)",
     )
     style.add_argument(
         "--glow",

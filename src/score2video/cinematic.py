@@ -259,9 +259,10 @@ def _prepare_background(art: Image.Image | None, size: tuple[int, int]) -> Image
 
 
 def _text_layer(
-    size: tuple[int, int], title: str, subtitle: str, author: str
+    size: tuple[int, int], title: str, subtitle: str, author: str, card: bool = False
 ) -> tuple[slice, np.ndarray, np.ndarray] | None:
-    """Premade title block: (rows, rgb, alpha) covering only the rows that hold text."""
+    """Premade title block: (rows, rgb, alpha) covering only the rows that hold text.
+    `card` sets it large and centred, as on the opening card, instead of framing the score."""
     w, h = size
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     shadow = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -278,18 +279,39 @@ def _text_layer(
     def font(name, size_px):
         return ImageFont.truetype(str(FONT_DIR / name), round(size_px))
 
-    if title:
-        draw_centered(title, font("IMFellEnglish-Regular.ttf", h * 0.075), h * 0.115, 240)
-    if subtitle:
-        draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.036), h * 0.17, 190)
-    if author:
-        draw_centered(
-            author.upper(),
-            font("IMFellEnglishSC-Regular.ttf", h * 0.03),
-            h * 0.955,
-            200,
-            spacing=h * 0.006,
-        )
+    if card:
+        if title:
+            draw_centered(title, font("IMFellEnglish-Regular.ttf", h * 0.13), h * 0.5, 245)
+        if subtitle:
+            draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.048), h * 0.585, 200)
+        if (title or subtitle) and author:
+            for target, fill in ((layer, (*map(int, ICE), 110)),):
+                ImageDraw.Draw(target).line(
+                    [(w / 2 - h * 0.09, h * 0.65), (w / 2 + h * 0.09, h * 0.65)],
+                    fill=fill,
+                    width=max(round(h / 700), 1),
+                )
+        if author:
+            draw_centered(
+                author.upper(),
+                font("IMFellEnglishSC-Regular.ttf", h * 0.034),
+                h * 0.73,
+                215,
+                spacing=h * 0.01,
+            )
+    else:
+        if title:
+            draw_centered(title, font("IMFellEnglish-Regular.ttf", h * 0.075), h * 0.115, 240)
+        if subtitle:
+            draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.036), h * 0.17, 190)
+        if author:
+            draw_centered(
+                author.upper(),
+                font("IMFellEnglishSC-Regular.ttf", h * 0.03),
+                h * 0.955,
+                200,
+                spacing=h * 0.006,
+            )
     if not (title or subtitle or author):
         return None
     shadow = shadow.filter(ImageFilter.GaussianBlur(radius=h / 160))
@@ -298,6 +320,15 @@ def _text_layer(
     rows = np.where(data[..., 3].max(axis=1) > 0)[0]
     sl = slice(int(rows[0]), int(rows[-1]) + 1)
     return sl, data[sl, :, :3].astype(np.float32), data[sl, :, 3:].astype(np.float32) / 255
+
+
+def _premultiplied(text):
+    """(rows, keep, add) as uint8 so that region * keep/255 + add draws the text with saturation."""
+    if not text:
+        return None
+    rows, rgb, alpha = text
+    keep = np.rint(255 * (1 - alpha)).astype(np.uint8)
+    return rows, np.repeat(keep, 3, axis=2), np.clip(np.rint(rgb * alpha), 0, 255).astype(np.uint8)
 
 
 # ---------------------------------------------------------------- the renderer
@@ -318,6 +349,7 @@ class CinematicRenderer:
         centre: float = 0.53,
         glow: float = 1.0,
         reveal: str = "wipe",
+        intro: float = 0.0,
     ) -> None:
         if reveal not in {"wipe", "pop"}:
             raise ValueError("reveal must be 'wipe' or 'pop'")
@@ -334,17 +366,13 @@ class CinematicRenderer:
             for i, svg in enumerate(score.pages)
         ]
         self._background = _prepare_background(background, size)
-        text = _text_layer(size, title, subtitle, author)
-        self._text = None
-        if text:
-            rows, rgb, alpha = text
-            keep = np.rint(255 * (1 - alpha)).astype(np.uint8)
-            self._text = (
-                rows,
-                np.repeat(keep, 3, axis=2),
-                np.clip(np.rint(rgb * alpha), 0, 255).astype(np.uint8),
-            )
-        rng = np.random.default_rng(3)
+        self._text = _premultiplied(_text_layer(size, title, subtitle, author))
+        self.intro = max(intro, 0.0)
+        self._card = (
+            _premultiplied(_text_layer(size, title, subtitle, author, card=True))
+            if self.intro > 0
+            else None
+        )
         for sc in self.screens:
             sc.static_a = np.rint(sc.static * STAFF_OPACITY).astype(np.uint8)
             sc.full_a = np.maximum(sc.static_a, sc.ink)
@@ -451,28 +479,49 @@ class CinematicRenderer:
                 return nxt - 1, nxt, (t - (start - CROSSFADE / 2)) / CROSSFADE
         return key.page, key.page, 0.0
 
-    def frame(
-        self, score_time: float, *, audio_time: float | None = None, total: float | None = None
-    ) -> Image.Image:
-        audio_time = score_time if audio_time is None else audio_time
-        progress = audio_time / total if total else 0.0
-        bg = self._zoomed_background(progress)
+    def _card_frame(self, bg: np.ndarray) -> np.ndarray:
+        out = bg.copy()
+        if self._card:
+            rows, keep, add = self._card
+            out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
+        return out
 
+    def _score_frame(self, bg: np.ndarray, score_time: float) -> np.ndarray:
         first, second, mix = self._which_screens(score_time)
         out = self._screen_on(bg, first, score_time)
         if second != first:
             other = self._screen_on(bg, second, score_time)
             out = cv2.addWeighted(out, 1 - mix, other, mix, 0)
-
         if self._text:
             rows, keep, add = self._text
             out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
+        return out
+
+    def frame(
+        self, score_time: float, *, audio_time: float | None = None, total: float | None = None
+    ) -> Image.Image:
+        """`audio_time` counts from the start of the music; the opening card, if any, comes
+        before it (negative `audio_time`). `total` is the length of the music."""
+        audio_time = score_time if audio_time is None else audio_time
+        video_time = audio_time + self.intro
+        progress = video_time / (total + self.intro) if total else 0.0
+        bg = self._zoomed_background(progress)
+
+        # the card gives way to the score over the last moments of the intro
+        cross = min(1.5, self.intro / 2)
+        weight = 1.0 if not self.intro else min(max((audio_time + cross) / cross, 0.0), 1.0)
+        if weight <= 0.0:
+            out = self._card_frame(bg)
+        else:
+            out = self._score_frame(bg, max(score_time, 0.0) if self.intro else score_time)
+            if weight < 1.0:
+                out = cv2.addWeighted(self._card_frame(bg), 1 - weight, out, weight, 0)
 
         self._tick += 1
         plus, minus = self._grain[self._tick % len(self._grain)]
         out = cv2.subtract(cv2.add(out, plus), minus)
 
-        fade = min(audio_time / FADE_IN, 1.0)
+        fade = min(video_time / FADE_IN, 1.0)
         if total:
             fade = min(fade, max((total - audio_time) / FADE_OUT, 0.0))
         if fade < 1.0:

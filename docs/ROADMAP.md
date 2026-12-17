@@ -46,7 +46,7 @@ performances, tune the detector for pedal and noise, and the items below.
 - Scrolling (horizontal) layout as an alternative to paged layout. `--auto-layout` already keeps
   pages from flipping too fast, but for very fast or very long pieces a continuous scroll has no
   page turns at all.
-- Cinematic style is done (crossfade, title text, fades); still open: intro/outro title cards (the faster renderer is done: OpenCV plus
+- Cinematic style is done (crossfade, title text, fades); opening card done (`--intro`); still open: an outro card with credits (the faster renderer is done: OpenCV plus
   `--jobs`).
 - Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.
 
