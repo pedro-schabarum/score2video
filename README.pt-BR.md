@@ -35,7 +35,7 @@ Ajustes do estilo:
 
 - `--reveal wipe` (padrão): a nota surge numa varredura suave da esquerda para a direita, bom para música lenta e fluida.
 - `--reveal pop`: cada nota surge inteira no ataque, dá mais ataque a músicas rítmicas.
-- `--intro S`: cartão de abertura de S segundos: título grande sobre a arte, que depois vai para o topo enquanto as pautas surgem e a música começa (o vídeo fica S segundos mais longo).
+- `--intro S`: cartão de abertura de S segundos: título grande sobre a arte, que depois desliza para o topo (e o autor para o rodapé) enquanto as pautas surgem e a música começa (o vídeo fica S segundos mais longo).
 - `--glow N`: intensidade do brilho. `1` é o padrão, `2` ou mais faz cada nota "estourar" em branco-quente com halo maior, `0` desliga. O halo de cada nota nunca é cortado pela revelação.
 
 ## Sincronia com uma gravação real

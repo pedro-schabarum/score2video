@@ -134,3 +134,15 @@ def test_intro_needs_the_cinematic_style(tmp_path):
         ["render", str(EXAMPLE), "--intro", "3", "--preview", "1", "-o", str(tmp_path / "x.png")]
     )
     assert code == 1
+
+
+def test_title_glides_from_the_card_to_its_place():
+    from score2video.cinematic import _text_layer
+
+    tops, bottoms = [], []
+    for k in (0.0, 0.25, 0.5, 0.75, 1.0):
+        rows = _text_layer(SIZE, "Scale", "", "Me", k=k)[0]
+        tops.append(rows.start)
+        bottoms.append(rows.stop)
+    assert tops == sorted(tops, reverse=True) and tops[0] > tops[-1]  # title moves up
+    assert bottoms == sorted(bottoms) and bottoms[-1] > bottoms[0]  # author moves down

@@ -258,14 +258,25 @@ def _prepare_background(art: Image.Image | None, size: tuple[int, int]) -> Image
     return Image.fromarray(np.clip(pixels * vignette[..., None], 0, 255).astype(np.uint8))
 
 
+# (title, subtitle, author) as (font size, baseline, alpha) in units of the frame height:
+# on the opening card, and in place around the score.
+CARD = ((0.13, 0.5, 245), (0.048, 0.585, 200), (0.034, 0.73, 215))
+FRAME = ((0.075, 0.115, 240), (0.036, 0.17, 190), (0.03, 0.955, 200))
+CARD_SPACING, FRAME_SPACING = 0.01, 0.006  # letter spacing of the author line
+
+
 def _text_layer(
-    size: tuple[int, int], title: str, subtitle: str, author: str, card: bool = False
+    size: tuple[int, int], title: str, subtitle: str, author: str, k: float = 1.0
 ) -> tuple[slice, np.ndarray, np.ndarray] | None:
     """Premade title block: (rows, rgb, alpha) covering only the rows that hold text.
-    `card` sets it large and centred, as on the opening card, instead of framing the score."""
+    `k` goes from 0 (large and centred, the opening card) to 1 (in place around the score); in
+    between, each line is part of the way there, so the text can glide into position."""
     w, h = size
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+
+    def mix(a, b):
+        return a + (b - a) * k
 
     def draw_centered(text, font, y, alpha, spacing=0.0):
         for target, fill in ((shadow, (0, 0, 0, 200)), (layer, (*map(int, ICE), alpha))):
@@ -277,41 +288,34 @@ def _text_layer(
                 x += adv
 
     def font(name, size_px):
-        return ImageFont.truetype(str(FONT_DIR / name), round(size_px))
+        return ImageFont.truetype(str(FONT_DIR / name), max(round(size_px), 1))
 
-    if card:
-        if title:
-            draw_centered(title, font("IMFellEnglish-Regular.ttf", h * 0.13), h * 0.5, 245)
-        if subtitle:
-            draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.048), h * 0.585, 200)
-        if (title or subtitle) and author:
-            for target, fill in ((layer, (*map(int, ICE), 110)),):
-                ImageDraw.Draw(target).line(
-                    [(w / 2 - h * 0.09, h * 0.65), (w / 2 + h * 0.09, h * 0.65)],
-                    fill=fill,
-                    width=max(round(h / 700), 1),
-                )
-        if author:
-            draw_centered(
-                author.upper(),
-                font("IMFellEnglishSC-Regular.ttf", h * 0.034),
-                h * 0.73,
-                215,
-                spacing=h * 0.01,
-            )
-    else:
-        if title:
-            draw_centered(title, font("IMFellEnglish-Regular.ttf", h * 0.075), h * 0.115, 240)
-        if subtitle:
-            draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.036), h * 0.17, 190)
-        if author:
-            draw_centered(
-                author.upper(),
-                font("IMFellEnglishSC-Regular.ttf", h * 0.03),
-                h * 0.955,
-                200,
-                spacing=h * 0.006,
-            )
+    def place(row):
+        (fs0, y0, a0), (fs1, y1, a1) = CARD[row], FRAME[row]
+        return mix(fs0, fs1) * h, mix(y0, y1) * h, int(mix(a0, a1))
+
+    if title:
+        fs, y, alpha = place(0)
+        draw_centered(title, font("IMFellEnglish-Regular.ttf", fs), y, alpha)
+    if subtitle:
+        fs, y, alpha = place(1)
+        draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", fs), y, alpha)
+    rule = 1 - min(k * 3, 1)  # the thin rule of the card is gone before the text has arrived
+    if (title or subtitle) and author and rule > 0:
+        ImageDraw.Draw(layer).line(
+            [(w / 2 - h * 0.09, h * 0.65), (w / 2 + h * 0.09, h * 0.65)],
+            fill=(*map(int, ICE), int(110 * rule)),
+            width=max(round(h / 700), 1),
+        )
+    if author:
+        fs, y, alpha = place(2)
+        draw_centered(
+            author.upper(),
+            font("IMFellEnglishSC-Regular.ttf", fs),
+            y,
+            alpha,
+            spacing=mix(CARD_SPACING, FRAME_SPACING) * h,
+        )
     if not (title or subtitle or author):
         return None
     shadow = shadow.filter(ImageFilter.GaussianBlur(radius=h / 160))
@@ -368,8 +372,9 @@ class CinematicRenderer:
         self._background = _prepare_background(background, size)
         self._text = _premultiplied(_text_layer(size, title, subtitle, author))
         self.intro = max(intro, 0.0)
+        self._words = (size, title, subtitle, author)
         self._card = (
-            _premultiplied(_text_layer(size, title, subtitle, author, card=True))
+            _premultiplied(_text_layer(size, title, subtitle, author, k=0.0))
             if self.intro > 0
             else None
         )
@@ -486,16 +491,20 @@ class CinematicRenderer:
             out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
         return out
 
-    def _score_frame(self, bg: np.ndarray, score_time: float) -> np.ndarray:
+    def _score_frame(self, bg: np.ndarray, score_time: float, text: bool = True) -> np.ndarray:
         first, second, mix = self._which_screens(score_time)
         out = self._screen_on(bg, first, score_time)
         if second != first:
             other = self._screen_on(bg, second, score_time)
             out = cv2.addWeighted(out, 1 - mix, other, mix, 0)
-        if self._text:
-            rows, keep, add = self._text
-            out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
+        if text and self._text:
+            self._draw_text(out, self._text)
         return out
+
+    @staticmethod
+    def _draw_text(out: np.ndarray, text) -> None:
+        rows, keep, add = text
+        out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
 
     def frame(
         self, score_time: float, *, audio_time: float | None = None, total: float | None = None
@@ -507,15 +516,17 @@ class CinematicRenderer:
         progress = video_time / (total + self.intro) if total else 0.0
         bg = self._zoomed_background(progress)
 
-        # the card gives way to the score over the last moments of the intro
+        # over the last moments of the intro the title glides to its place as the staves appear
         cross = min(1.5, self.intro / 2)
-        weight = 1.0 if not self.intro else min(max((audio_time + cross) / cross, 0.0), 1.0)
-        if weight <= 0.0:
+        if not self.intro or audio_time >= 0:
+            out = self._score_frame(bg, score_time)
+        elif audio_time <= -cross:
             out = self._card_frame(bg)
         else:
-            out = self._score_frame(bg, max(score_time, 0.0) if self.intro else score_time)
-            if weight < 1.0:
-                out = cv2.addWeighted(self._card_frame(bg), 1 - weight, out, weight, 0)
+            weight = (audio_time + cross) / cross
+            out = cv2.addWeighted(bg, 1 - weight, self._score_frame(bg, 0.0, text=False), weight, 0)
+            glide = weight * weight * (3 - 2 * weight)  # ease in and out
+            self._draw_text(out, _premultiplied(_text_layer(*self._words, k=glide)))
 
         self._tick += 1
         plus, minus = self._grain[self._tick % len(self._grain)]
