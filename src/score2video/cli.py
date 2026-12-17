@@ -74,6 +74,7 @@ def _render(args: argparse.Namespace) -> int:
             title=args.title or "",
             subtitle=args.subtitle or "",
             author=args.author or "",
+            glow=args.glow,
         )
     else:
         renderer = FrameRenderer(
@@ -98,9 +99,9 @@ def _render(args: argparse.Namespace) -> int:
     if args.preview is not None:
         out = Path(args.output or "preview.png")
         total_p = audio_duration or (warp.to_audio(score.duration) + args.tail)
-        renderer.frame(
-            warp.to_score(args.preview), audio_time=args.preview, total=total_p
-        ).save(out)
+        renderer.frame(warp.to_score(args.preview), audio_time=args.preview, total=total_p).save(
+            out
+        )
         print(f"wrote {out}")
         return 0
 
@@ -161,6 +162,12 @@ def main(argv: list[str] | None = None) -> int:
     style.add_argument("--title", help="title at the top (cinematic)")
     style.add_argument("--subtitle", help="italic line under the title (cinematic)")
     style.add_argument("--author", help="name at the bottom (cinematic)")
+    style.add_argument(
+        "--glow",
+        type=float,
+        default=1.0,
+        help="note glow (cinematic): 1 default, 2 flashes each note as it appears, 0 none",
+    )
     render.add_argument("--theme", choices=sorted(THEMES), default="light")
     render.add_argument("--accent", help="cursor colour, e.g. '#c0392b'")
     render.add_argument("--crf", type=int, default=20, help="x264 quality, lower is better (20)")

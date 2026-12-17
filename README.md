@@ -36,7 +36,7 @@ score2video render score.musicxml recording.mp3 --style cinematic \
     --anchors anchors.json
 ```
 
-Without `--background` a dark smoky backdrop is generated. `--scale` defaults to 110 here (80 for the
+`--glow 2` (or more) makes each note flash white-hot as it appears and leave a bigger halo, for music that needs more attention (`--glow 0` turns the glow off). Without `--background` a dark smoky backdrop is generated. `--scale` defaults to 110 here (80 for the
 plain style); `--auto-layout` works too and keeps one system per screen. Rendering costs about
 0.1 s per frame on two cores.
 

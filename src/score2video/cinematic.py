@@ -35,6 +35,7 @@ FONT_DIR = Path(__file__).parent / "fonts"
 
 ICE = np.array((232, 238, 243), np.float32)  # settled notes, staves
 WARM = np.array((255, 196, 120), np.float32)  # a note that has just sounded
+HOT = np.array((255, 244, 214), np.float32)  # flash at the very start of a note (--glow > 1)
 LIGHT = np.array((246, 232, 200), np.float32)  # golden light that follows the music
 
 STATIC_CLASSES = {"clef", "keySig", "meterSig", "barLine", "grpSym", "mNum", "label", "labelAbbr"}
@@ -139,6 +140,7 @@ def _build_screen(
     timeline: Timeline,
     size: tuple[int, int],
     centre: float,
+    glow_gain: float = 1.0,
 ) -> _Screen:
     width, height = size
     static_svg, ink_svg = split_svg(svg)
@@ -152,7 +154,9 @@ def _build_screen(
 
     band_ink = ink[y0:y1]
     glow = np.array(
-        Image.fromarray(band_ink).filter(ImageFilter.GaussianBlur(radius=max(height / 130, 4)))
+        Image.fromarray(band_ink).filter(
+            ImageFilter.GaussianBlur(radius=max(height / 130, 4) * glow_gain**0.5)
+        )
     )
     glow = np.clip(glow.astype(np.float32) * 2.2, 0, 255).astype(np.uint8)
 
@@ -191,10 +195,14 @@ def procedural_background(size: tuple[int, int], seed: int = 7) -> Image.Image:
     noise = np.zeros((h, w), np.float32)
     for scale, weight in ((8, 0.55), (24, 0.3), (64, 0.15)):
         small = rng.random((h // scale + 2, w // scale + 2)).astype(np.float32)
-        noise += weight * np.array(
-            Image.fromarray((small * 255).astype(np.uint8)).resize((w, h), Image.BICUBIC),
-            np.float32,
-        ) / 255
+        noise += (
+            weight
+            * np.array(
+                Image.fromarray((small * 255).astype(np.uint8)).resize((w, h), Image.BICUBIC),
+                np.float32,
+            )
+            / 255
+        )
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     radial = 1 - np.clip(np.hypot((xx - w / 2) / (w / 2), (yy - h * 0.6) / (h / 2)), 0, 1.4) / 1.4
     level = np.clip(0.25 + 0.55 * radial * (0.5 + noise), 0, 1)
@@ -246,7 +254,10 @@ def _text_layer(
         draw_centered(subtitle, font("IMFellEnglish-Italic.ttf", h * 0.036), h * 0.17, 190)
     if author:
         draw_centered(
-            author.upper(), font("IMFellEnglishSC-Regular.ttf", h * 0.03), h * 0.955, 200,
+            author.upper(),
+            font("IMFellEnglishSC-Regular.ttf", h * 0.03),
+            h * 0.955,
+            200,
             spacing=h * 0.006,
         )
     if not (title or subtitle or author):
@@ -275,14 +286,17 @@ class CinematicRenderer:
         subtitle: str = "",
         author: str = "",
         centre: float = 0.53,
+        glow: float = 1.0,
     ) -> None:
         self.size = size
+        self.glow = max(glow, 0.0)  # 1 = default; 2 or more makes each note flash as it appears
+        self.settle = NOTE_SETTLE * max(1 + 0.4 * (self.glow - 1), 0.4)
         layouts = [parse_page(svg) for svg in score.pages]
         if any(len(layout.systems) != 1 for layout in layouts):
             raise ValueError("the cinematic style needs one staff system per screen")
         self.timeline = Timeline(score, layouts)
         self.screens = [
-            _build_screen(i, svg, layouts[i], self.timeline, size, centre)
+            _build_screen(i, svg, layouts[i], self.timeline, size, centre, glow)
             for i, svg in enumerate(score.pages)
         ]
         self._background = _prepare_background(background, size)
@@ -310,8 +324,10 @@ class CinematicRenderer:
         band += (ICE - band) * (s.static.astype(np.float32)[..., None] * (STAFF_OPACITY / 255))
 
         edge = float(np.interp(t, s.key_t, s.key_x)) + WIPE_AHEAD
-        settled = int(np.searchsorted(s.t_cols, t - NOTE_SETTLE, side="right"))
-        shown = max(int(np.searchsorted(s.t_cols, t, side="right")), min(int(edge) + 1, self.size[0]))
+        settled = int(np.searchsorted(s.t_cols, t - self.settle, side="right"))
+        shown = max(
+            int(np.searchsorted(s.t_cols, t, side="right")), min(int(edge) + 1, self.size[0])
+        )
         settled = min(settled, shown)
         if settled > 0:
             seg = band[:, :settled]
@@ -320,12 +336,19 @@ class CinematicRenderer:
             cols = np.arange(settled, shown)
             appear = np.clip((edge - cols) / WIPE_SOFT, 0, 1)  # soft wipe, left to right
             age = t - s.t_cols[settled:shown]
-            warmth = np.clip(1 - age / NOTE_SETTLE, 0, 1) ** 1.5
+            warmth = np.clip(1 - age / self.settle, 0, 1) ** 1.5
             colour = ICE + (WARM - ICE) * warmth[:, None]
+            if self.glow > 1:  # a white-hot flash in the first instants of the note
+                flash = np.clip(1 - age / 0.22, 0, 1) ** 2 * min(self.glow - 1, 1)
+                colour = colour + (HOT - colour) * flash[:, None]
             seg = band[:, settled:shown]
             cover = s.ink[:, settled:shown].astype(np.float32) / 255 * appear
             seg += (colour[None] - seg) * cover[..., None]
-            halo = s.glow[:, settled:shown].astype(np.float32) / 255 * (warmth * appear * GLOW_STRENGTH)
+            halo = (
+                s.glow[:, settled:shown].astype(np.float32)
+                / 255
+                * (warmth * appear * GLOW_STRENGTH * self.glow)
+            )
             seg += halo[..., None] * WARM
 
         x = float(np.interp(t, s.key_t, s.key_x))
