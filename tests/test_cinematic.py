@@ -186,3 +186,29 @@ def test_video_outlasts_the_music_by_intro_and_outro(tmp_path):
         capture_output=True, text=True, check=True,
     )  # fmt: skip
     assert float(probe.stdout) == pytest.approx(7.0, abs=0.35)
+
+
+def test_swap_after_a_hold_is_short_and_ends_with_the_attack():
+    rubato = load_score(
+        EXAMPLE.parent / "rubato.musicxml", width=1280, height=720, scale=110, systems_per_page=1
+    )
+    r = CinematicRenderer(rubato, size=(1280, 720))
+    holds = 0
+    for nxt in range(1, len(r.screens)):
+        start = r.screens[nxt].first_t
+        begin, finish = r._crossfade_window(nxt)
+        gap = start - float(r.screens[nxt - 1].key_t[-1])
+        if gap > 1.2:
+            holds += 1
+            assert finish - begin < 0.4 and begin < start <= finish < start + 0.1
+        else:
+            assert finish - begin == pytest.approx(0.6)
+    assert holds  # the example has long notes, so it must have exercised the short swap
+
+
+def test_swap_is_timed_on_the_recording_not_on_the_written_tempo(score):
+    r = CinematicRenderer(score, size=SIZE)
+    r.to_audio = lambda t: 2.0 * t  # a recording twice as slow as written
+    start = 2.0 * r.screens[1].first_t
+    begin, finish = r._crossfade_window(1)
+    assert begin < start <= finish

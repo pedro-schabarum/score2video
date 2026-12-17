@@ -55,6 +55,8 @@ BACKGROUND_MEAN = 30.0  # target mean level of the darkened background (0-255)
 LIGHT_ALPHA = 0.17
 LIGHT_SIGMA = 95.0
 CROSSFADE = 0.6  # seconds between screens
+HOLD_GAP = 1.2  # a gap this long between the last note of a screen and the next one is a hold
+HOLD_CROSSFADE = 0.3  # seconds of the short crossfade used after a hold
 ZOOM = 0.05  # background zoom over the whole piece
 FADE_IN, FADE_OUT = 1.5, 2.0
 
@@ -392,6 +394,7 @@ class CinematicRenderer:
         ]
         self._background = _prepare_background(background, size)
         self._text = _premultiplied(_text_layer(size, title, subtitle, author))
+        self.to_audio = None  # optional: score time to audio time, so swaps follow the recording
         self.intro = max(intro, 0.0)
         self.outro = max(outro, 0.0)
         self._words = (size, title, subtitle, author)
@@ -498,13 +501,29 @@ class CinematicRenderer:
         out[s.y0 : s.y1] = band
         return out
 
-    def _which_screens(self, t: float) -> tuple[int, int, float]:
+    def _audio_at(self, score_time: float) -> float:
+        return self.to_audio(score_time) if self.to_audio else score_time
+
+    def _crossfade_window(self, nxt: int) -> tuple[float, float]:
+        """When the screen `nxt` replaces the one before it, as (start, end) in audio time.
+
+        Normally the swap is centred on the first note of the new screen. After a long gap (a
+        held chord, a fermata, a breath) the old notes are still sounding until that attack, so
+        the swap is short and ends with the attack: the new screen is already there when its
+        first note lights up, and the held chord is not dimmed long before the sound ends."""
+        start = self._audio_at(self.screens[nxt].first_t)
+        gap = start - self._audio_at(float(self.screens[nxt - 1].key_t[-1]))
+        if gap > HOLD_GAP:
+            return start - HOLD_CROSSFADE * 0.85, start + HOLD_CROSSFADE * 0.15
+        return start - CROSSFADE / 2, start + CROSSFADE / 2
+
+    def _which_screens(self, score_time: float, audio_time: float) -> tuple[int, int, float]:
         """(screen shown, screen fading in, how far the crossfade is, 0 to 1)."""
-        key, _ = self.timeline.at(t)
+        key, _ = self.timeline.at(score_time)
         for nxt in range(1, len(self.screens)):
-            start = self.screens[nxt].first_t
-            if abs(t - start) <= CROSSFADE / 2:
-                return nxt - 1, nxt, (t - (start - CROSSFADE / 2)) / CROSSFADE
+            begin, finish = self._crossfade_window(nxt)
+            if begin <= audio_time <= finish:
+                return nxt - 1, nxt, (audio_time - begin) / (finish - begin)
         return key.page, key.page, 0.0
 
     def _card_frame(self, bg: np.ndarray) -> np.ndarray:
@@ -514,8 +533,10 @@ class CinematicRenderer:
             out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
         return out
 
-    def _score_frame(self, bg: np.ndarray, score_time: float, text: bool = True) -> np.ndarray:
-        first, second, mix = self._which_screens(score_time)
+    def _score_frame(
+        self, bg: np.ndarray, score_time: float, audio_time: float, text: bool = True
+    ) -> np.ndarray:
+        first, second, mix = self._which_screens(score_time, audio_time)
         out = self._screen_on(bg, first, score_time)
         if second != first:
             other = self._screen_on(bg, second, score_time)
@@ -524,10 +545,12 @@ class CinematicRenderer:
             self._draw_text(out, self._text)
         return out
 
-    def _glide(self, bg: np.ndarray, weight: float, score_time: float) -> np.ndarray:
+    def _glide(
+        self, bg: np.ndarray, weight: float, score_time: float, audio_time: float
+    ) -> np.ndarray:
         """Card and score traded: `weight` 0 is the card, 1 the score; the title is in transit."""
         out = cv2.addWeighted(
-            bg, 1 - weight, self._score_frame(bg, score_time, text=False), weight, 0
+            bg, 1 - weight, self._score_frame(bg, score_time, audio_time, text=False), weight, 0
         )
         glide = weight * weight * (3 - 2 * weight)  # ease in and out
         self._draw_text(out, _premultiplied(_text_layer(*self._words, k=glide)))
@@ -560,7 +583,7 @@ class CinematicRenderer:
             out = self._card_frame(bg)
         elif self.intro and audio_time < 0:
             weight = (audio_time + cross) / cross
-            out = self._glide(bg, weight, 0.0)
+            out = self._glide(bg, weight, 0.0, audio_time)
         elif closing and audio_time >= total:
             out = self._card_frame(bg)
             if self._credits:
@@ -571,9 +594,9 @@ class CinematicRenderer:
                     self._draw_text(drawn, self._credits)
                     out[rows] = cv2.addWeighted(out[rows], 1 - shown, drawn[rows], shown, 0)
         elif closing and audio_time > total - cross_out:
-            out = self._glide(bg, (total - audio_time) / cross_out, score_time)
+            out = self._glide(bg, (total - audio_time) / cross_out, score_time, audio_time)
         else:
-            out = self._score_frame(bg, score_time)
+            out = self._score_frame(bg, score_time, audio_time)
 
         self._tick += 1
         plus, minus = self._grain[self._tick % len(self._grain)]

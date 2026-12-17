@@ -97,9 +97,9 @@ _WORKER: dict = {}
 
 def _worker_init(score, opts, warp, fps, total, intro):
     cv2.setNumThreads(1)  # the processes are the parallelism
-    _WORKER.update(
-        renderer=_make_renderer(score, opts), warp=warp, fps=fps, total=total, intro=intro
-    )
+    renderer = _make_renderer(score, opts)
+    renderer.to_audio = warp.to_audio
+    _WORKER.update(renderer=renderer, warp=warp, fps=fps, total=total, intro=intro)
 
 
 def _worker_frames(span: tuple[int, int]) -> list[bytes]:
@@ -188,6 +188,8 @@ def _render(args: argparse.Namespace) -> int:
     warp = build_warp(
         score, audio_duration=audio_duration, offset=args.offset, fit=args.fit, anchors=anchors
     )
+    if renderer is not None:
+        renderer.to_audio = warp.to_audio  # screen swaps are timed on the recording
 
     if args.preview is not None:
         out = Path(args.output or "preview.png")
