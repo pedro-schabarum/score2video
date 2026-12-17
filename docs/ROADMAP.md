@@ -11,6 +11,8 @@
   fermatas, beam search, Douglas-Peucker simplification); `--systems-per-page`, `--auto-layout`,
   scale that follows the video height; OpenCV renderer and `--jobs`; CI on Python 3.10–3.13.
   See [CHANGELOG](../CHANGELOG.md).
+- **v0.3** — scrolling layouts (`--layout scroll|slide`), `--ahead`, vertical video
+  (`--layout stack`, `--from`/`--to` excerpts).
 
 ## 1. Close what is open
 

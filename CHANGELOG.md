@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-17)
 
 - Scrolling layouts: `--layout scroll` (one long line under a fixed reading point, smoothed, slows
   and stops with the recording) and `--layout slide` (the line stands still and slides on near the
