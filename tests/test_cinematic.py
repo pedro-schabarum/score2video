@@ -119,26 +119,18 @@ def test_opening_card_precedes_the_score(score):
     r = CinematicRenderer(score, size=SIZE, title="Scale", author="Me", intro=4.0)
     card = np.array(r.frame(0.0, audio_time=-2.5, total=40.0).convert("L"), float)
     staves = np.array(r.frame(0.0, audio_time=0.0, total=40.0).convert("L"), float)
-    rows = slice(int(SIZE[1] * 0.40), int(SIZE[1] * 0.52))  # where the big title sits
-    middle = card[rows].mean() - staves[rows].mean()
-    assert middle > 3  # the title is up in the card and gone from there once the score is on
-    # nothing of the score on the card: the band of the staves is as dark as the sides
-    first_screen = r.screens[0]
-    band = card[first_screen.y0 : first_screen.y1, SIZE[0] // 8 : SIZE[0] // 4]
-    assert band.mean() < staves[first_screen.y0 : first_screen.y1].mean() + 40
+    sc = r.screens[0]
+    # a strip left of the title, over the rows of the staves: lines on the score, smooth on the card
+    strip = (slice(sc.y0, sc.y1), slice(SIZE[0] // 5, SIZE[0] // 3))
+    assert np.ptp(staves[strip]) > 80
+    assert np.ptp(card[strip]) < 40
+    # and the title is on the card
+    rows = r._card[0]
+    assert card[rows].max() > 150
 
 
 def test_intro_needs_the_cinematic_style(tmp_path):
-    with pytest.raises(ValueError):
-        main(
-            [
-                "render",
-                str(EXAMPLE),
-                "--intro",
-                "3",
-                "--preview",
-                "1",
-                "-o",
-                str(tmp_path / "x.png"),
-            ]
-        )
+    code = main(
+        ["render", str(EXAMPLE), "--intro", "3", "--preview", "1", "-o", str(tmp_path / "x.png")]
+    )
+    assert code == 1
