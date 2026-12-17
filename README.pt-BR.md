@@ -1,10 +1,17 @@
 # score2video (pt-BR)
 
+[![CI](https://github.com/pedro-schabarum/score2video/actions/workflows/ci.yml/badge.svg)](https://github.com/pedro-schabarum/score2video/actions/workflows/ci.yml)
+
 Transforma uma **partitura em MusicXML** e uma **gravação em áudio** em um **vídeo de partitura animada**:
-a página gravada com um cursor que acompanha a música e o compasso atual destacado.
+a página gravada com um cursor que acompanha a música e o compasso atual destacado, ou um estilo
+cinematográfico em que cada nota acende quando soa, sobre a sua arte.
 
 Sem IA. A partitura é gravada pelo [Verovio](https://www.verovio.org), os tempos vêm da própria
 partitura e o vídeo é codificado com o ffmpeg.
+
+![demo](docs/demo.gif)
+
+<sub>*Flammen* (piano), estilo cinematográfico com `--intro 3 --reveal pop --glow 2`, sincronizado com a gravação. Partitura e arte do autor. Mudanças: [CHANGELOG](CHANGELOG.md).</sub>
 
 ## Uso rápido
 

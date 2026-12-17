@@ -116,8 +116,8 @@ def _worker_frames(span: tuple[int, int]) -> list[bytes]:
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
     cinematic = args.style == "cinematic"
-    if args.scale is None:
-        args.scale = 110 if cinematic else 80
+    if args.scale is None:  # sizes chosen for 1080p; keep the same proportions at any height
+        args.scale = max(round((110 if cinematic else 80) * height / 1080), 20)
     if (args.intro or args.outro or args.credit) and not cinematic:
         raise ValueError("--intro, --outro and --credit need --style cinematic")
     if args.credit and not args.outro:
@@ -286,7 +286,10 @@ def main(argv: list[str] | None = None) -> int:
         help="processes used to render frames (default: number of cores, at most 4)",
     )
     render.add_argument(
-        "--scale", type=int, default=None, help="notation size in %% (plain 80, cinematic 110)"
+        "--scale",
+        type=int,
+        default=None,
+        help="notation size in %% (default: plain 80, cinematic 110 at 1080p, in proportion otherwise)",
     )
     render.add_argument(
         "--systems-per-page", type=int, metavar="N", help="max staff systems on screen at once"

@@ -1,5 +1,7 @@
 # score2video
 
+[![CI](https://github.com/pedro-schabarum/score2video/actions/workflows/ci.yml/badge.svg)](https://github.com/pedro-schabarum/score2video/actions/workflows/ci.yml)
+
 Turn a **MusicXML score** and an **audio recording** into an **animated-score video**: the engraved
 page with a cursor that follows the music and the current measure highlighted, or a cinematic
 style where each note lights up as it sounds over your artwork.
@@ -7,9 +9,9 @@ style where each note lights up as it sounds over your artwork.
 No AI involved. The score is engraved by [Verovio](https://www.verovio.org), the playback timing comes
 from the score itself, and the video is encoded with ffmpeg.
 
-![preview](docs/preview.png)
+![demo](docs/demo.gif)
 
-<sub>*Flammen* (piano), cinematic style with `--reveal pop --glow 2`. Score and artwork by the author.</sub>
+<sub>*Flammen* (piano), cinematic style with `--intro 3 --reveal pop --glow 2`, synced to the recording. Score and artwork by the author. Changes: [CHANGELOG](CHANGELOG.md).</sub>
 
 ## Quick start
 
@@ -39,8 +41,8 @@ score2video render score.musicxml recording.mp3 --style cinematic \
     --anchors anchors.json
 ```
 
-`--reveal pop` makes each note appear whole at its attack instead of the default smooth left-to-right wipe (better for rhythmic music). `--intro 4` adds an opening card: the title large over the artwork, then it glides to the top (and the author to the bottom) as the staves appear and the music starts four seconds in (the video is that much longer). `--outro 7` adds a closing card: the score fades, the title and author glide back to the middle and the credit lines (`--credit "Composition and piano" --credit 2026`, repeat for more) appear before the video fades to black. `--glow 2` (or more) makes each note flash white-hot as it appears and leave a bigger halo, for music that needs more attention (`--glow 0` turns the glow off). Without `--background` a dark smoky backdrop is generated. `--scale` defaults to 110 here (80 for the
-plain style); `--auto-layout` works too and keeps one system per screen. Frames are rendered by several
+`--reveal pop` makes each note appear whole at its attack instead of the default smooth left-to-right wipe (better for rhythmic music). `--intro 4` adds an opening card: the title large over the artwork, then it glides to the top (and the author to the bottom) as the staves appear and the music starts four seconds in (the video is that much longer). `--outro 7` adds a closing card: the score fades, the title and author glide back to the middle and the credit lines (`--credit "Composition and piano" --credit 2026`, repeat for more) appear before the video fades to black. `--glow 2` (or more) makes each note flash white-hot as it appears and leave a bigger halo, for music that needs more attention (`--glow 0` turns the glow off). Without `--background` a dark smoky backdrop is generated. `--scale` defaults to 110 at 1080p here (80 for the
+plain style), and in proportion at other sizes, so a 720p video looks the same, only smaller; `--auto-layout` works too and keeps one system per screen. Frames are rendered by several
 processes (`--jobs N`, default: the number of cores, at most 4): about 35 ms per frame, so
 roughly 1.5 minutes for a 72 s video on two cores.
 

@@ -1,0 +1,37 @@
+# Changelog
+
+## 0.2.0 (2026-12-17)
+
+### Cinematic style (`--style cinematic`)
+- Blurred, darkened artwork behind the score (`--background`), with vignette, slow zoom and film
+  grain; dark artwork is lifted so it still reads. Without artwork a smoky backdrop is generated.
+- Staves, clefs and key signatures at half opacity from the start; each note lights up at its
+  attack with a warm glow that settles to ice white, and a soft golden light follows the music.
+- `--reveal wipe` (soft left-to-right, the default) or `--reveal pop` (each note appears whole).
+- `--glow`: a white-hot flash and a larger halo per note; halos are never cut by the next note.
+- Title, subtitle and author in IM Fell English (bundled, SIL OFL).
+- `--intro`: opening card; the title and author glide into place as the music starts.
+- `--outro` and `--credit`: closing card with credit lines.
+- Page swaps follow the recording; after a held note or fermata the swap is short and ends on the
+  next attack, so the held chord stays lit while it sounds.
+
+### Synchronisation
+- `score2video sync` and `render --auto-sync`: anchors found from the audio itself (spectral-flux
+  onsets, Viterbi matching with a smoothly changing tempo, fermatas and breaths allowed), then
+  reduced to the few that matter. A beam search keeps it fast on long pieces.
+- Note-level anchors (`{"measure": 40, "note": 3, "time": 64.5}`) for ritardandi.
+
+### Layout and speed
+- `--systems-per-page` and `--auto-layout` (pages never flip faster than `--min-page-seconds`).
+- The default `--scale` follows the video height, so 720p looks like 1080p, only smaller.
+- OpenCV compositing (about 35 ms per 1080p frame) and `--jobs` for several processes.
+
+### Examples
+- `examples/make_rubato.py`: a synthesised piece with accelerando, ritardando and two fermatas,
+  used to test the synchronisation against known timings.
+
+## 0.1.0 (2026-12-15)
+
+- First release: `score2video info` and `score2video render` (MusicXML or MEI plus audio to an MP4
+  with a cursor and the current measure highlighted), Verovio engraving, light and dark themes,
+  measure anchors, resvg rasterising so it installs with pip alone on Windows.

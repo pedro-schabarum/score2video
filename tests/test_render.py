@@ -94,3 +94,20 @@ def test_one_system_per_page_gives_more_pages_and_centres_content():
     renderer = FrameRenderer(one, size=SIZE, center=True)
     assert renderer.frame(5.5).size == SIZE
     assert all(len(layout.systems) == 1 for layout in renderer.layouts)
+
+
+def test_default_scale_follows_the_video_height(monkeypatch, tmp_path):
+    from score2video import cli
+
+    seen = {}
+    real = cli.load_score
+
+    def spy(path, **kw):
+        seen.update(kw)
+        return real(path, **kw)
+
+    monkeypatch.setattr(cli, "load_score", spy)
+    out = tmp_path / "p.png"
+    args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "960x540"]
+    assert cli.main([*args, "--preview", "1", "-o", str(out)]) == 0
+    assert seen["scale"] == 55
