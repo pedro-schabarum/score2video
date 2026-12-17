@@ -105,6 +105,41 @@ def _sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _reduce(args: argparse.Namespace) -> int:
+    from .melody import NONE
+    from .orchestra import load_full_score
+    from .reduce import reduce_score
+    from .reduce_xml import write_musicxml, write_pdf
+
+    fs = load_full_score(args.score)
+    red = reduce_score(fs)
+    out = Path(args.output or Path(args.score).with_suffix(".reduction.musicxml"))
+    write_musicxml(red, out, title=args.title)
+    print(f"wrote {out}")
+    if args.pdf:
+        pages = write_pdf(out, args.pdf)
+        print(f"wrote {args.pdf} ({pages} pages)")
+
+    names = {p.id: p.name for p in fs.parts}
+    print("\nmelody (measures: line; ? = unsure, worth checking)", file=sys.stderr)
+    runs: list[list] = []
+    for g, m in zip(red.melody, fs.measures):
+        if runs and runs[-1][0] == g.line:
+            runs[-1][2] = m.number
+            runs[-1][3].append(g.margin)
+        else:
+            runs.append([g.line, m.number, m.number, [g.margin]])
+    for line, a, b, margins in runs:
+        margin = sorted(margins)[len(margins) // 2]  # median: one shaky bar does not flag a run
+        who = "-" if line == NONE else names[line[0]] + ("" if line[1] == "1" else f" ({line[1]})")
+        span = a if a == b else f"{a}-{b}"
+        flag = " ?" if margin < args.unsure else ""
+        print(f"  {span:>9}  {who}{flag}", file=sys.stderr)
+    for w in red.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
 def _make_renderer(score, opts: dict):
     if opts["cinematic"]:
         art = Image.open(opts["background"]) if opts["background"] else None
@@ -328,6 +363,21 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds of error accepted when dropping redundant anchors (0.03)",
     )
     sync_cmd.set_defaults(run=_sync)
+
+    red = sub.add_parser(
+        "reduce", help="reduce a full score to a melody staff over a piano part (experimental)"
+    )
+    red.add_argument("score", help="full score in MusicXML (.musicxml, .xml)")
+    red.add_argument("-o", "--output", help="output MusicXML (default: <score>.reduction.musicxml)")
+    red.add_argument("--pdf", help="also engrave the reduction to this PDF, for review")
+    red.add_argument("--title", help="title written in the reduction")
+    red.add_argument(
+        "--unsure",
+        type=float,
+        default=0.5,
+        help="melody guesses with a margin under this are flagged with ? (0.5)",
+    )
+    red.set_defaults(run=_reduce)
 
     render = sub.add_parser("render", help="render an animated-score video")
     render.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")

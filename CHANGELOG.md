@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `score2video reduce` (experimental): reduces a full orchestral score to a melody staff, labelled
+  with the instrument that has the tune, over a two-staff piano part, and can engrave it to a PDF
+  for review (`--pdf`, every measure numbered).
+  - The melody is guessed measure by measure from musical cues (the only line that moves, entries
+    after rests, scale runs and pedals left out, a moving inner voice in a chorale, a moving line
+    over a high held note) and smoothed so it stays with one instrument; unsure stretches are
+    flagged.
+  - The piano part keeps real lines: each line stays on one staff while its register allows,
+    lines in the same rhythm become chords, at most two voices per staff, melody doublings and
+    percussion left out, chords without seconds and with at most three notes.
+
 ## 0.3.0 (2026-12-17)
 
 - Scrolling layouts: `--layout scroll` (one long line under a fixed reading point, smoothed, slows

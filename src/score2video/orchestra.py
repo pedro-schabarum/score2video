@@ -13,6 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 
 _STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_STEPS = "CDEFGAB"
 PERCUSSION_WORDS = ("timpani", "cymbal", "drum", "percussion", "triangle", "gong", "tam")
 
 
@@ -26,6 +27,8 @@ class Note:
     pitch: int  # sounding MIDI number
     grace: bool = False
     tuplet: tuple[int, int] | None = None  # (actual, normal), e.g. (3, 2) for a triplet
+    step: str = ""  # spelling of the sounding pitch, e.g. ("E", -1) for E-flat
+    alter: int = 0
 
     @property
     def end(self) -> Fraction:
@@ -41,6 +44,7 @@ class Measure:
     tempo: float | None = None  # quarter-note BPM set at the start of this measure, if any
     words: list[str] = field(default_factory=list)  # rit., a tempo, dolce...
     fermata: bool = False
+    key: int = 0  # key signature in fifths (negative = flats)
 
 
 @dataclass
@@ -55,16 +59,23 @@ class FullScore:
     parts: list[Part]
     measures: list[Measure]
     notes: list[Note]
+    fermatas: set[Fraction] = field(default_factory=set)  # onsets of notes/rests with a fermata
 
     def part(self, pid: str) -> Part:
         return next(p for p in self.parts if p.id == pid)
 
 
-def _midi(pitch: ET.Element, octave_shift: int, chromatic: int) -> int:
-    step = _STEP[pitch.findtext("step")]
+def _sounding(pitch: ET.Element, octave_shift: int, diatonic: int, chromatic: int):
+    """MIDI number and spelling (step, alter) of a written pitch, transposed to concert pitch."""
+    step = pitch.findtext("step")
     alter = round(float(pitch.findtext("alter") or 0))
     octave = int(pitch.findtext("octave")) + octave_shift
-    return 12 * (octave + 1) + step + alter + chromatic
+    midi = 12 * (octave + 1) + _STEP[step] + alter + chromatic
+    index = _STEPS.index(step) + diatonic
+    sounding_octave = octave + index // 7
+    new_step = _STEPS[index % 7]
+    natural = 12 * (sounding_octave + 1) + _STEP[new_step]
+    return midi, new_step, midi - natural
 
 
 def _is_percussion(name: str, part_el: ET.Element) -> bool:
@@ -100,9 +111,10 @@ def load_full_score(path: str | Path) -> FullScore:
 
     lengths = [Fraction(0)] * len(measures)
     notes: list[Note] = []
+    fermatas: set[tuple[int, Fraction]] = set()
     for part, el in zip(parts, part_els):
         divisions = 1
-        chromatic = 0
+        chromatic = diatonic = 0
         octave_shift = 0
         open_ties: dict[tuple[str, int], Note] = {}
         for mi, m in enumerate(el.findall("measure")):
@@ -116,6 +128,7 @@ def load_full_score(path: str | Path) -> FullScore:
                     tr = item.find("transpose")
                     if tr is not None:
                         chromatic = int(tr.findtext("chromatic") or 0)
+                        diatonic = int(tr.findtext("diatonic") or 0)
                         octave_shift = int(tr.findtext("octave-change") or 0)
                 elif item.tag == "backup":
                     cursor -= Fraction(int(item.findtext("duration")), divisions)
@@ -136,6 +149,8 @@ def load_full_score(path: str | Path) -> FullScore:
                         cursor += dur
                         longest = max(longest, cursor)
                     last_onset = onset
+                    if item.find("notations/fermata") is not None:
+                        fermatas.add((mi, onset))
                     pitch = item.find("pitch")
                     if pitch is None or part.percussion:
                         continue  # rests, unpitched notes
@@ -145,7 +160,7 @@ def load_full_score(path: str | Path) -> FullScore:
                         if tm is not None
                         else None
                     )
-                    midi = _midi(pitch, octave_shift, chromatic)
+                    midi, step, alter = _sounding(pitch, octave_shift, diatonic, chromatic)
                     voice = item.findtext("voice") or "1"
                     ties = {t.get("type") for t in item.findall("tie")}
                     key = (voice, midi)
@@ -155,7 +170,7 @@ def load_full_score(path: str | Path) -> FullScore:
                         if "start" in ties:
                             open_ties[key] = prev
                         continue
-                    note = Note(part.id, voice, mi, onset, dur, midi, grace, tup)
+                    note = Note(part.id, voice, mi, onset, dur, midi, grace, tup, step, alter)
                     # absolute onset is set after the measure starts are known
                     notes.append(note)
                     if "start" in ties and not grace:
@@ -174,7 +189,8 @@ def load_full_score(path: str | Path) -> FullScore:
 
     _read_directions(part_els, measures)
     notes.sort(key=lambda n: (n.onset, -n.pitch))
-    return FullScore(parts, measures, notes)
+    marks = {measures[mi].start + at for mi, at in fermatas}
+    return FullScore(parts, measures, notes, marks)
 
 
 def _read_directions(part_els: list[ET.Element], measures: list[Measure]) -> None:
@@ -190,6 +206,12 @@ def _read_directions(part_els: list[ET.Element], measures: list[Measure]) -> Non
                     meas.words.append(text)
             if m.find(".//fermata") is not None:
                 meas.fermata = True
+    key = 0
+    for mi, m in enumerate(part_els[0].findall("measure")):
+        fifths = m.findtext("attributes/key/fifths")
+        if fifths is not None:
+            key = int(fifths)
+        measures[mi].key = key
 
 
 def midi_name(p: int) -> str:

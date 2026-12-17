@@ -1,0 +1,361 @@
+"""Reduce a full orchestral score to a melody staff over a two-staff piano part.
+
+The rules come from reviewing reductions with the composer:
+
+* Staff 1 holds only the melody (see melody.py), labelled with the instrument playing it.
+* The piano staves hold everything else, by real lines: each instrument line keeps its own rhythm,
+  lines that move in the same rhythm become one voice in chords, and a line stays on one staff
+  for as long as its register allows (no line is cut note by note between the two staves).
+* At most two voices per staff. Accompaniment notes that double the melody (unison or octave, same
+  rhythm) are dropped, the lower voice loses notes that double the upper one or sit less than a
+  third below it, and chords lose seconds and keep at most three notes.
+* Percussion is left out; grace notes are kept on the melody.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections import defaultdict
+from dataclasses import dataclass, field
+from fractions import Fraction
+
+from .melody import NONE, Guess, Line, guess_melody
+from .orchestra import FullScore, Note
+
+TREBLE_AT = 64  # a line moves up to the treble staff when its middle pitch reaches E4
+BASS_AT = 55  # and down to the bass staff at G3 or lower; in between it stays where it was
+MELODY_BASS_CLEF = 60  # melody passages centred below middle C are written in bass clef
+DOUBLING = 0.9  # share of a line's notes doubling the melody that makes it a doubling
+CLOSE = 3  # the lower voice keeps only notes at least a minor third under the upper one
+
+ABBREVIATIONS = {
+    "piccolo": "Picc.",
+    "flute": "Fl.",
+    "oboe": "Ob.",
+    "english horn": "E. H.",
+    "clarinet": "Cl.",
+    "bassoon": "Bsn.",
+    "horn": "Hn.",
+    "trumpet": "Tpt.",
+    "trombone": "Tbn.",
+    "tuba": "Tba.",
+    "harp": "Hp.",
+    "violins 1": "Vln. I",
+    "violin 1": "Vln. I",
+    "violins 2": "Vln. II",
+    "violin 2": "Vln. II",
+    "violin": "Vln.",
+    "viola": "Vla.",
+    "violoncello": "Vc.",
+    "cello": "Vc.",
+    "contrabass": "Cb.",
+    "double bass": "Cb.",
+    "piano": "Pno.",
+}
+
+
+def abbreviation(name: str) -> str:
+    low = name.lower()
+    for key, short in ABBREVIATIONS.items():  # dict order puts "violins 1" before "violin"
+        if key in low:
+            return short
+    return name[:4] + "."
+
+
+@dataclass
+class Event:
+    """One chord (or rest, when `notes` is empty) of one voice, inside one measure."""
+
+    onset: Fraction  # from the start of the measure
+    dur: Fraction
+    notes: list[Note]
+    tie_in: set[int] = field(default_factory=set)  # MIDI pitches tied from the previous event
+    tie_out: set[int] = field(default_factory=set)
+    graces: list[Note] = field(default_factory=list)
+
+    @property
+    def end(self) -> Fraction:
+        return self.onset + self.dur
+
+
+@dataclass
+class ReducedMeasure:
+    melody: list[Event]
+    label: str | None  # instrument name shown when the melody changes hands
+    melody_clef: str  # "G" or "F"
+    staves: list[list[list[Event]]]  # [treble, bass], each with up to two voices
+
+
+@dataclass
+class Reduction:
+    score: FullScore
+    measures: list[ReducedMeasure]
+    melody: list[Guess]
+    warnings: list[str]
+
+
+@dataclass
+class _Seg:
+    """The part of one note that falls inside one measure."""
+
+    line: Line
+    start: Fraction  # from the start of the measure
+    dur: Fraction
+    note: Note
+    tie_in: bool
+    tie_out: bool
+
+
+def _segments(fs: FullScore) -> list[list[_Seg]]:
+    out: list[list[_Seg]] = [[] for _ in fs.measures]
+    for n in fs.notes:
+        if n.grace:
+            continue
+        i = n.measure
+        while i < len(fs.measures):
+            m = fs.measures[i]
+            a, b = max(n.onset, m.start), min(n.end, m.start + m.length)
+            if a >= b:
+                break
+            out[i].append(_Seg((n.part, n.voice), a - m.start, b - a, n, n.onset < a, n.end > b))
+            i += 1
+    return out
+
+
+def _events(segs: list[_Seg]) -> list[Event]:
+    """Merge segments of lines that share one rhythm into chord events."""
+    by_start: dict[tuple[Fraction, Fraction], Event] = {}
+    for s in segs:
+        ev = by_start.setdefault((s.start, s.dur), Event(s.start, s.dur, []))
+        ev.notes.append(s.note)
+        if s.tie_in:
+            ev.tie_in.add(s.note.pitch)
+        if s.tie_out:
+            ev.tie_out.add(s.note.pitch)
+    return sorted(by_start.values(), key=lambda e: e.onset)
+
+
+def _rhythm(segs: list[_Seg]) -> tuple:
+    return tuple(sorted((s.start, s.dur) for s in segs))
+
+
+def _mean_pitch(segs: list[_Seg]) -> float:
+    return sum(s.note.pitch * s.dur for s in segs) / sum(s.dur for s in segs)
+
+
+def _clean_chord(ev: Event, keep_top: bool) -> None:
+    """Unisons out, no seconds (the outer note of the pair stays), at most three notes."""
+    notes = sorted({n.pitch: n for n in ev.notes}.values(), key=lambda n: -n.pitch)
+    changed = True
+    while changed and len(notes) > 1:
+        changed = False
+        for k in range(len(notes) - 1):
+            if notes[k].pitch - notes[k + 1].pitch <= 2:
+                del notes[k + 1 if keep_top else k]
+                changed = True
+                break
+    if len(notes) > 3:
+        top, bottom, middle = notes[0], notes[-1], notes[1:-1]
+        outer = {top.pitch % 12, bottom.pitch % 12}
+        fresh = [n for n in middle if n.pitch % 12 not in outer]
+        notes = [top, (fresh or middle)[0], bottom]
+    ev.notes = notes
+
+
+def _uncross(upper: list[Event], lower: list[Event]) -> None:
+    """Keep the lower voice out of the upper one's way without breaking a moving line.
+
+    A held or chordal lower voice loses notes that double the upper voice or sit less than a
+    third under it. A lower voice that moves (three or more attacks) is a real line: it only
+    loses exact unisons struck together with the upper voice, and is otherwise allowed to cross.
+    """
+    moving = len(lower) >= 3
+    for ev in lower:
+        over = [u for u in upper if u.onset < ev.end and ev.onset < u.end]
+        if moving:
+            same = {
+                n.pitch for u in over if u.onset == ev.onset and u.dur == ev.dur for n in u.notes
+            }
+            ev.notes = [n for n in ev.notes if n.pitch not in same]
+            continue
+        tops = [n.pitch for u in over for n in u.notes]
+        if tops:
+            floor = min(tops) - CLOSE
+            ev.notes = [n for n in ev.notes if n.pitch <= floor]
+
+
+def _assign_staves(
+    by_line: dict[Line, list[list[_Seg]]], n_measures: int
+) -> dict[Line, list[int | None]]:
+    """Staff (0 treble, 1 bass) of each accompaniment line in each measure, with hysteresis."""
+    out: dict[Line, list[int | None]] = {}
+    for line, per_measure in by_line.items():
+        staff: int | None = None
+        row: list[int | None] = []
+        for segs in per_measure:
+            if not segs:  # resting or carrying the melody: decide afresh when it comes back
+                row.append(None)
+                staff = None
+                continue
+            mid = statistics.median(s.note.pitch for s in segs)
+            if staff is None:
+                staff = 0 if mid >= 60 else 1
+            elif mid >= TREBLE_AT:
+                staff = 0
+            elif mid <= BASS_AT:
+                staff = 1
+            row.append(staff)
+        out[line] = row
+    return out
+
+
+def _fit_two_voices(
+    staves: list[list[list[_Seg]]], number: str, names: dict[Line, str], warnings: list[str]
+) -> None:
+    """Make each staff hold at most two rhythms: move a group to the other staff, or drop it."""
+
+    def groups(st: list[list[_Seg]]) -> dict[tuple, list[list[_Seg]]]:
+        g: dict[tuple, list[list[_Seg]]] = defaultdict(list)
+        for segs in st:
+            g[_rhythm(segs)].append(segs)
+        return g
+
+    for k in (0, 1):
+        while len(gk := groups(staves[k])) > 2:
+            ordered = sorted(gk.values(), key=lambda g: -_mean_pitch([s for x in g for s in x]))
+            edge = ordered[-1] if k == 0 else ordered[0]  # the group nearest the other staff
+            other = groups(staves[1 - k])
+            if len(other) < 2 or _rhythm(edge[0]) in other:
+                for segs in edge:
+                    staves[k].remove(segs)
+                    staves[1 - k].append(segs)
+                continue
+            inner = ordered[1:-1]
+            victim = min(inner, key=lambda g: (len(g[0]), len(g)))
+            for segs in victim:
+                staves[k].remove(segs)
+            who = ", ".join(sorted({names[segs[0].line] for segs in victim}))
+            warnings.append(f"c.{number}: {who} left out (staff already has two rhythms)")
+
+
+def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
+    melody = melody if melody is not None else guess_melody(fs)
+    names = {}
+    for p in fs.parts:
+        voices = {n.voice for n in fs.notes if n.part == p.id}
+        first = min(voices, default="1")
+        for v in voices:
+            names[(p.id, v)] = abbreviation(p.name) + ("" if v == first else " div.")
+    segments = _segments(fs)
+    graces: dict[tuple[Line, Fraction], list[Note]] = defaultdict(list)
+    for n in fs.notes:
+        if n.grace:
+            graces[((n.part, n.voice), n.onset)].append(n)
+
+    mel_segs: list[list[_Seg]] = []
+    by_line: dict[Line, list[list[_Seg]]] = defaultdict(lambda: [[] for _ in fs.measures])
+    for i, segs in enumerate(segments):
+        lead = melody[i].line
+        before = melody[i - 1].line if i else NONE
+        # a melody note held over the bar stays in the melody staff when nobody takes over
+        mel = [
+            s for s in segs if s.line == lead or (lead == NONE and s.tie_in and s.line == before)
+        ]
+        mel_ids = {id(s) for s in mel}
+        mel_segs.append(mel)
+        doubled = {(s.start, s.dur, s.note.pitch % 12) for s in mel}
+        rest: dict[Line, list[_Seg]] = defaultdict(list)
+        for s in segs:
+            if id(s) not in mel_ids:
+                rest[s.line].append(s)
+        for line, own in rest.items():
+            # a line that doubles the melody (unison or octave, same rhythm) is left out whole;
+            # a few notes that meet the melody by chance stay, so the line is not cut up
+            hits = sum((s.start, s.dur, s.note.pitch % 12) in doubled for s in own)
+            if hits < DOUBLING * len(own):
+                by_line[line][i].extend(own)
+
+    staff_of = _assign_staves(by_line, len(fs.measures))
+    warnings: list[str] = []
+    measures: list[ReducedMeasure] = []
+    prev_line, clef = NONE, "G"
+    run_clef = _melody_clefs(fs, melody, mel_segs)
+    for i, m in enumerate(fs.measures):
+        lead = melody[i].line
+        mel_events = _events(mel_segs[i])
+        for ev in mel_events:
+            for n in ev.notes:
+                ev.graces += graces.get(((n.part, n.voice), m.start + ev.onset), [])
+        label = names.get(lead) if lead != NONE and lead != prev_line else None
+        if lead != NONE:
+            clef = run_clef[i]
+        prev_line = lead
+
+        staves: list[list[list[_Seg]]] = [[], []]
+        for line, per_measure in by_line.items():
+            if per_measure[i]:
+                staves[staff_of[line][i]].append(per_measure[i])
+        _fit_two_voices(staves, m.number, names, warnings)
+
+        out_staves = []
+        for k, st in enumerate(staves):
+            g: dict[tuple, list[_Seg]] = defaultdict(list)
+            for segs in st:
+                g[_rhythm(segs)].extend(segs)
+            ordered = sorted(g.values(), key=lambda segs: -_mean_pitch(segs))
+            voices = [_events(segs) for segs in ordered]
+            for ev in (e for v in voices for e in v):
+                _clean_chord(ev, keep_top=(k == 0))
+            if len(voices) == 2:
+                _uncross(voices[0], voices[1])
+            out_staves.append(voices)
+        measures.append(ReducedMeasure(mel_events, label, clef, out_staves))
+
+    _fix_ties(measures)
+    return Reduction(fs, measures, melody, warnings)
+
+
+def _melody_clefs(fs: FullScore, melody: list[Guess], mel_segs: list[list[_Seg]]) -> list[str]:
+    """One clef per run of measures where the same line has the melody."""
+    clefs = ["G"] * len(fs.measures)
+    i = 0
+    while i < len(melody):
+        j = i
+        while j + 1 < len(melody) and melody[j + 1].line == melody[i].line:
+            j += 1
+        pitches = [s.note.pitch for k in range(i, j + 1) for s in mel_segs[k]]
+        clef = "F" if pitches and statistics.median(pitches) < MELODY_BASS_CLEF else "G"
+        for k in range(i, j + 1):
+            clefs[k] = clef
+        i = j + 1
+    return clefs
+
+
+def _streams(measures: list[ReducedMeasure]):
+    """Each voice as one list of (measure index, event), across the whole piece."""
+    yield [(i, ev) for i, m in enumerate(measures) for ev in m.melody]
+    for k in (0, 1):
+        for v in (0, 1):
+            yield [
+                (i, ev)
+                for i, m in enumerate(measures)
+                if len(m.staves[k]) > v
+                for ev in m.staves[k][v]
+            ]
+
+
+def _fix_ties(measures: list[ReducedMeasure]) -> None:
+    """Keep a tie only where the next event of the same voice continues the same pitch."""
+    for stream in _streams(measures):
+        for (i, ev), (j, nxt) in zip(stream, [*stream[1:], (None, None)]):
+            pitches = {n.pitch for n in ev.notes}
+            ev.tie_out &= pitches
+            joined = nxt is not None and (
+                (j == i and nxt.onset == ev.end) or (j == i + 1 and nxt.onset == 0)
+            )
+            if joined:
+                ev.tie_out &= {n.pitch for n in nxt.notes}
+            else:
+                ev.tie_out = set()
+        for (_, prev), (_, ev) in zip([(None, None), *stream[:-1]], stream):
+            ev.tie_in &= prev.tie_out if prev is not None else set()

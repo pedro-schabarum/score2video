@@ -1,0 +1,101 @@
+import xml.etree.ElementTree as ET
+from fractions import Fraction as F
+from itertools import pairwise
+
+from score2video.melody import Guess
+from score2video.orchestra import FullScore, Measure, Note, Part
+from score2video.reduce import Event, _clean_chord, reduce_score
+from score2video.reduce_xml import write_musicxml
+
+_NAMES = [("C", 0), ("D", -1), ("D", 0), ("E", -1), ("E", 0), ("F", 0)]
+_NAMES += [("G", -1), ("G", 0), ("A", -1), ("A", 0), ("B", -1), ("B", 0)]
+
+PARTS = [
+    Part("P1", "Violins 1", False),
+    Part("P2", "Violins 2", False),
+    Part("P3", "Violas", False),
+    Part("P4", "Violoncellos", False),
+]
+
+
+def _n(part, m, beat, dur, pitch):
+    step, alter = _NAMES[pitch % 12]
+    return Note(part, "1", m, F(beat), F(dur), pitch, step=step, alter=alter)
+
+
+def _score(notes, measures=1):
+    ms = [Measure(str(i + 1), F(4 * i), F(4), (4, 4), key=-3) for i in range(measures)]
+    for n in notes:
+        n.onset += ms[n.measure].start
+    return FullScore(PARTS, ms, notes)
+
+
+def _melody(fs, line=("P1", "1")):
+    return [Guess(i, line, 1.0, ("", "")) for i in range(len(fs.measures))]
+
+
+def test_a_line_crossing_middle_c_stays_on_one_staff():
+    # Violin 1 has the tune; the viola runs down D4..D3 in eighths under the cello's half notes.
+    notes = [_n("P1", 0, b, 1, p) for b, p in zip(range(4), (79, 77, 75, 74))]
+    notes += [
+        _n("P3", 0, F(k, 2), F(1, 2), p) for k, p in enumerate((62, 60, 58, 56, 55, 53, 51, 50))
+    ]
+    notes += [_n("P4", 0, 0, 2, 58), _n("P4", 0, 2, 2, 55)]
+    fs = _score(notes)
+    red = reduce_score(fs, _melody(fs))
+    staves = red.measures[0].staves
+    where = {
+        n.part: k for k, voices in enumerate(staves) for v in voices for ev in v for n in ev.notes
+    }
+    viola = [
+        n
+        for k, voices in enumerate(staves)
+        for v in voices
+        for ev in v
+        for n in ev.notes
+        if n.part == "P3"
+    ]
+    assert len(viola) == 8  # nothing cut out of the run
+    assert where["P3"] == where["P4"] == 1
+
+
+def test_octave_doubling_of_the_melody_is_left_out():
+    tune = (72, 74, 75, 77)
+    notes = [_n("P1", 0, b, 1, p) for b, p in zip(range(4), tune)]
+    notes += [_n("P2", 0, b, 1, p - 12) for b, p in zip(range(4), tune)]  # octave below
+    notes += [_n("P4", 0, 0, 4, 48)]
+    fs = _score(notes)
+    red = reduce_score(fs, _melody(fs))
+    parts = {
+        n.part for voices in red.measures[0].staves for v in voices for ev in v for n in ev.notes
+    }
+    assert parts == {"P4"}
+
+
+def test_chords_lose_seconds_and_keep_three_notes():
+    notes = [_n("P1", 0, 0, 1, p) for p in (72, 70, 67, 64, 60)]
+    ev = Event(F(0), F(1), notes)
+    _clean_chord(ev, keep_top=True)
+    pitches = [n.pitch for n in ev.notes]
+    assert len(pitches) <= 3 and pitches[0] == 72 and pitches[-1] == 60
+    assert all(a - b > 2 for a, b in pairwise(pitches))
+
+
+def test_musicxml_measures_add_up(tmp_path):
+    notes = [_n("P1", m, b, 1, 72 + b) for m in range(2) for b in range(4)]
+    notes += [_n("P3", 0, 0, 6, 55)]  # tied over the bar
+    notes += [_n("P4", m, 0, 3, 43) for m in range(2)]
+    fs = _score(notes, measures=2)
+    out = tmp_path / "r.musicxml"
+    write_musicxml(reduce_score(fs, _melody(fs)), out)
+    root = ET.parse(out).getroot()
+    for part in root.findall("part"):
+        for meas in part.findall("measure"):
+            per_voice: dict[str, int] = {}
+            for n in meas.findall("note"):
+                if n.find("chord") is None and n.find("grace") is None:
+                    v = n.findtext("voice")
+                    per_voice[v] = per_voice.get(v, 0) + int(n.findtext("duration"))
+            assert set(per_voice.values()) == {4 * 24}, (part.get("id"), meas.get("number"))
+    ties = root.findall(".//tied")
+    assert {t.get("type") for t in ties} == {"start", "stop"}

@@ -1,0 +1,333 @@
+"""Write a Reduction as MusicXML: a melody part over a two-staff piano part."""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from fractions import Fraction
+from pathlib import Path
+
+from .orchestra import Note
+from .reduce import Event, Reduction
+
+DIVISIONS = 24  # per quarter note: covers 32nds and triplets
+_TYPES = [  # (quarter notes, type, dots), longest first
+    (Fraction(4), "whole", 0),
+    (Fraction(3), "half", 1),
+    (Fraction(2), "half", 0),
+    (Fraction(3, 2), "quarter", 1),
+    (Fraction(1), "quarter", 0),
+    (Fraction(3, 4), "eighth", 1),
+    (Fraction(1, 2), "eighth", 0),
+    (Fraction(3, 8), "16th", 1),
+    (Fraction(1, 4), "16th", 0),
+    (Fraction(1, 8), "32nd", 0),
+]
+_SHARPS = "FCGDAEB"
+# playing instructions that belong to one instrument, not to the reduction
+TECHNICAL = (
+    "div",
+    "unis",
+    "détaché",
+    "detache",
+    "normal",
+    "ord",
+    "mudo",
+    "sord",
+    "pizz",
+    "arco",
+    "damp",
+    "sul ",
+    "tremolo",
+    "trem.",
+    "col legno",
+    "a2",
+    "a 2",
+    "solo",
+    "tutti",
+    "muted",
+    "open",
+    "stopped",
+    "harm",
+)
+
+
+def tempo_words(words: list[str]) -> list[str]:
+    return [w for w in words if not any(t in w.lower() for t in TECHNICAL)]
+
+
+def _pieces(start: Fraction, dur: Fraction, bar: Fraction) -> list[tuple[Fraction, str, int]]:
+    """Split a duration into notatable values, each starting where it reads well."""
+    out = []
+    pos, end = start, start + dur
+    while pos < end:
+        for value, kind, dots in _TYPES:
+            if value > end - pos:
+                continue
+            grid = Fraction(1) if value >= 1 else value / (3 if dots else 1) * (2 if dots else 1)
+            if value == bar or (value < bar and pos % min(grid, Fraction(1)) == 0):
+                out.append((value, kind, dots))
+                pos += value
+                break
+        else:  # odd remainder (tuplets are not handled yet): write it as a raw duration
+            out.append((end - pos, "16th", 0))
+            pos = end
+    return out
+
+
+def _key_alters(fifths: int) -> dict[str, int]:
+    if fifths >= 0:
+        return {s: 1 for s in _SHARPS[:fifths]}
+    return {s: -1 for s in _SHARPS[::-1][:-fifths]}
+
+
+def _sub(parent: ET.Element, tag: str, text: str | None = None, **attrs) -> ET.Element:
+    el = ET.SubElement(parent, tag, {k.replace("_", "-"): str(v) for k, v in attrs.items()})
+    if text is not None:
+        el.text = str(text)
+    return el
+
+
+class _Accidentals:
+    """Which accidentals to print in one staff of one measure."""
+
+    def __init__(self, fifths: int):
+        self.key = _key_alters(fifths)
+        self.seen: dict[tuple[str, int], int] = {}
+
+    def mark(self, n: Note, tied: bool) -> str | None:
+        octave = (n.pitch - n.alter) // 12 - 1
+        where = (n.step, octave)
+        current = self.seen.get(where, self.key.get(n.step, 0))
+        self.seen[where] = n.alter
+        if tied or n.alter == current:
+            return None
+        return {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}[n.alter]
+
+
+def _pitch(el: ET.Element, n: Note) -> None:
+    p = _sub(el, "pitch")
+    _sub(p, "step", n.step)
+    if n.alter:
+        _sub(p, "alter", n.alter)
+    _sub(p, "octave", (n.pitch - n.alter) // 12 - 1)
+
+
+def _write_voice(
+    meas: ET.Element,
+    events: list[Event],
+    bar: Fraction,
+    voice: int,
+    staff: int | None,
+    stem: str | None,
+    acc: _Accidentals,
+    fermatas: set[Fraction],
+    hide_rests: bool,
+) -> None:
+    pos = Fraction(0)
+    timeline: list[Event] = []
+    for ev in events:
+        if ev.onset > pos:
+            timeline.append(Event(pos, ev.onset - pos, []))
+        timeline.append(ev)
+        pos = ev.end
+    if pos < bar:
+        timeline.append(Event(pos, bar - pos, []))
+    only_rests = all(not ev.notes for ev in timeline)
+    if only_rests:
+        timeline = [Event(Fraction(0), bar, [])]
+
+    for ev in timeline:
+        for g in ev.graces:
+            el = _sub(meas, "note")
+            _sub(el, "grace", slash="yes")
+            _pitch(el, g)
+            _sub(el, "voice", voice)
+            _sub(el, "type", "eighth")
+            mark = acc.mark(g, False)
+            if mark:
+                _sub(el, "accidental", mark)
+            if staff:
+                _sub(el, "staff", staff)
+        pieces = [(bar, "whole", 0)] if only_rests else _pieces(ev.onset, ev.dur, bar)
+        at = ev.onset
+        for k, (value, kind, dots) in enumerate(pieces):
+            first, last = k == 0, k == len(pieces) - 1
+            chord = ev.notes or [None]
+            for c, n in enumerate(chord):
+                attrs = {}
+                if n is None and hide_rests and not only_rests:
+                    attrs["print-object"] = "no"
+                el = _sub(meas, "note", **attrs)
+                if c > 0:
+                    _sub(el, "chord")
+                if n is None:
+                    _sub(el, "rest", measure="yes") if only_rests else _sub(el, "rest")
+                else:
+                    _pitch(el, n)
+                _sub(el, "duration", int(value * DIVISIONS))
+                tie_start = n is not None and (not last or n.pitch in ev.tie_out)
+                tie_stop = n is not None and (not first or n.pitch in ev.tie_in)
+                if tie_stop:
+                    _sub(el, "tie", type="stop")
+                if tie_start:
+                    _sub(el, "tie", type="start")
+                _sub(el, "voice", voice)
+                if not (only_rests and n is None):
+                    _sub(el, "type", kind)
+                    for _ in range(dots):
+                        _sub(el, "dot")
+                if n is not None:
+                    mark = acc.mark(n, tie_stop)
+                    if mark:
+                        _sub(el, "accidental", mark)
+                if stem and n is not None:
+                    _sub(el, "stem", stem)
+                if staff:
+                    _sub(el, "staff", staff)
+                notations = None
+                if tie_stop or tie_start or (first and c == 0 and at in fermatas):
+                    notations = _sub(el, "notations")
+                    if tie_stop:
+                        _sub(notations, "tied", type="stop")
+                    if tie_start:
+                        _sub(notations, "tied", type="start")
+                    if first and c == 0 and at in fermatas and voice in (1, 5):
+                        _sub(notations, "fermata", type="upright")
+            at += value
+
+
+def _attributes(meas, fifths, time, clefs, staves=None):
+    attr = _sub(meas, "attributes")
+    _sub(attr, "divisions", DIVISIONS)
+    key = _sub(attr, "key")
+    _sub(key, "fifths", fifths)
+    t = _sub(attr, "time")
+    _sub(t, "beats", time[0])
+    _sub(t, "beat-type", time[1])
+    if staves:
+        _sub(attr, "staves", staves)
+    for number, (sign, line) in clefs:
+        c = _sub(attr, "clef", number=number) if number else _sub(attr, "clef")
+        _sub(c, "sign", sign)
+        _sub(c, "line", line)
+
+
+def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -> None:
+    fs = red.score
+    root = ET.Element("score-partwise", version="4.0")
+    if title:
+        _sub(_sub(root, "work"), "work-title", title)
+    plist = _sub(root, "part-list")
+    for pid, name in (("P1", "Melodia"), ("P2", "Redução")):
+        sp = _sub(plist, "score-part", id=pid)
+        _sub(sp, "part-name", name)
+
+    mel = _sub(root, "part", id="P1")
+    pno = _sub(root, "part", id="P2")
+    clef = None
+    for i, (m, rm) in enumerate(zip(fs.measures, red.measures)):
+        first = i == 0
+        changed_time = first or m.time != fs.measures[i - 1].time
+        changed_key = first or m.key != fs.measures[i - 1].key
+        fermatas = {f - m.start for f in fs.fermatas if m.start <= f < m.start + m.length}
+
+        # melody part
+        mm = _sub(mel, "measure", number=m.number)
+        if changed_time or changed_key or rm.melody_clef != clef:
+            line = 2 if rm.melody_clef == "G" else 4
+            if changed_time or changed_key:
+                _attributes(mm, m.key, m.time, [(None, (rm.melody_clef, line))])
+            else:
+                c = _sub(_sub(mm, "attributes"), "clef")
+                _sub(c, "sign", rm.melody_clef)
+                _sub(c, "line", line)
+            clef = rm.melody_clef
+        words = tempo_words(m.words)
+        if m.tempo or words:
+            d = _sub(mm, "direction", placement="above")
+            for w in words or [""]:
+                if w:
+                    _sub(_sub(d, "direction-type"), "words", w, font_style="italic")
+            if not words:
+                _sub(_sub(d, "direction-type"), "words", "")
+            if m.tempo:
+                _sub(d, "sound", tempo=round(m.tempo, 2))
+        if rm.label:
+            d = _sub(mm, "direction", placement="above")
+            _sub(_sub(d, "direction-type"), "words", rm.label, font_style="italic")
+        _write_voice(mm, rm.melody, m.length, 1, None, None, _Accidentals(m.key), fermatas, False)
+
+        # piano part
+        pm = _sub(pno, "measure", number=m.number)
+        if changed_time or changed_key:
+            _attributes(pm, m.key, m.time, [(1, ("G", 2)), (2, ("F", 4))], staves=2)
+        for k, voices in enumerate(rm.staves):
+            acc = _Accidentals(m.key)
+            voices = [v for v in voices if any(ev.notes for ev in v)]
+            two = len(voices) == 2
+            plan = voices or [[]]
+            for v, events in enumerate(plan):
+                if pm.find("note") is not None:
+                    _sub(pm, "backup").append(_dur(m.length))
+                stem = ("up" if v == 0 else "down") if two else None
+                _write_voice(
+                    pm, events, m.length, 1 + 4 * k + v, k + 1, stem, acc, fermatas, v == 1
+                )
+    ET.indent(root)
+    xml = ET.tostring(root, encoding="unicode")
+    Path(path).write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" '
+        '"http://www.musicxml.org/dtds/partwise.dtd">\n' + xml,
+        encoding="utf-8",
+    )
+
+
+def _dur(value: Fraction) -> ET.Element:
+    el = ET.Element("duration")
+    el.text = str(int(value * DIVISIONS))
+    return el
+
+
+# resvg does not carry text-anchor from a nested tspan, so titles would start at the centre
+_CENTRED = re.compile(r'(<text[^>]*?)(>\s*<tspan[^>]*text-anchor="middle")')
+
+
+def write_pdf(musicxml: str | Path, pdf: str | Path, dpi: int = 150) -> int:
+    """Engrave a MusicXML file on A4 pages with Verovio and save them as a PDF for review.
+
+    Every measure is numbered so a review can point at bars. Returns the number of pages.
+    """
+    import io
+
+    import resvg_py
+    import verovio
+    from PIL import Image
+
+    from .frames import _plain_unicode_glyphs
+
+    width = round(210 / 25.4 * dpi)
+    tk = verovio.toolkit()
+    tk.setOptions(
+        {
+            "pageWidth": 2100,
+            "pageHeight": 2970,
+            "scale": 40,
+            "mnumInterval": 1,
+            "footer": "none",
+            "header": "none",
+        }
+    )
+    if not tk.loadFile(str(musicxml)):
+        raise ValueError(f"Verovio could not read {musicxml}")
+    pages = []
+    for n in range(1, tk.getPageCount() + 1):
+        svg = _CENTRED.sub(r'\1 text-anchor="middle"\2', _plain_unicode_glyphs(tk.renderToSVG(n)))
+        png = resvg_py.svg_to_bytes(svg_string=svg, width=width)
+        img = Image.open(io.BytesIO(bytes(png))).convert("RGBA")
+        page = Image.new("RGB", img.size, "white")
+        page.paste(img, mask=img.getchannel("A"))
+        pages.append(page)
+    pages[0].save(pdf, save_all=True, append_images=pages[1:], resolution=dpi)
+    return len(pages)
