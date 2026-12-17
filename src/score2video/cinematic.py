@@ -42,7 +42,8 @@ STRUCTURE_CLASSES = {"page-margin", "system", "measure", "staff"}
 DROPPED_CLASSES = {"pgHead", "pgFoot"}
 
 STAFF_OPACITY = 0.5
-NOTE_FADE_IN = 0.12  # seconds a note takes to appear
+WIPE_AHEAD = 45  # pixels: the reveal edge runs this far to the right of the note position
+WIPE_SOFT = 80  # pixels: width of the soft edge, so a note is never cut by a hard line
 NOTE_SETTLE = 0.9  # seconds for the warm glow to decay
 NOTE_LEFT = 34  # pixels left of a note's x position where its glyph (and accidental) starts
 GLOW_STRENGTH = 0.6
@@ -308,20 +309,23 @@ class CinematicRenderer:
 
         band += (ICE - band) * (s.static.astype(np.float32)[..., None] * (STAFF_OPACITY / 255))
 
+        edge = float(np.interp(t, s.key_t, s.key_x)) + WIPE_AHEAD
         settled = int(np.searchsorted(s.t_cols, t - NOTE_SETTLE, side="right"))
-        shown = int(np.searchsorted(s.t_cols, t, side="right"))
+        shown = max(int(np.searchsorted(s.t_cols, t, side="right")), min(int(edge) + 1, self.size[0]))
+        settled = min(settled, shown)
         if settled > 0:
             seg = band[:, :settled]
             seg += (ICE - seg) * (s.ink[:, :settled].astype(np.float32)[..., None] / 255)
         if shown > settled:
+            cols = np.arange(settled, shown)
+            appear = np.clip((edge - cols) / WIPE_SOFT, 0, 1)  # soft wipe, left to right
             age = t - s.t_cols[settled:shown]
-            appear = np.clip(age / NOTE_FADE_IN, 0, 1)
             warmth = np.clip(1 - age / NOTE_SETTLE, 0, 1) ** 1.5
             colour = ICE + (WARM - ICE) * warmth[:, None]
             seg = band[:, settled:shown]
             cover = s.ink[:, settled:shown].astype(np.float32) / 255 * appear
             seg += (colour[None] - seg) * cover[..., None]
-            halo = s.glow[:, settled:shown].astype(np.float32) / 255 * (warmth * GLOW_STRENGTH)
+            halo = s.glow[:, settled:shown].astype(np.float32) / 255 * (warmth * appear * GLOW_STRENGTH)
             seg += halo[..., None] * WARM
 
         x = float(np.interp(t, s.key_t, s.key_x))
