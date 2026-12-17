@@ -8,6 +8,7 @@ import math
 import multiprocessing
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -20,9 +21,47 @@ from .cinematic import CinematicRenderer
 from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
 from .score import load_score
-from .sync import build_warp, load_anchors
+from .sync import TimeWarp, build_warp, load_anchors
 
 CHUNK = 6  # frames a worker returns at once
+
+
+def _clock_time(text: str) -> float:
+    """'70', '70.5', '1:10' or '1:10.5' to seconds."""
+    try:
+        parts = [float(p) for p in text.split(":")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("time must look like 70, 70.5 or 1:10") from None
+    if len(parts) > 3 or any(p < 0 for p in parts):
+        raise argparse.ArgumentTypeError("time must look like 70, 70.5 or 1:10")
+    seconds = 0.0
+    for p in parts:
+        seconds = seconds * 60 + p
+    return seconds
+
+
+@dataclass(frozen=True)
+class _Clock:
+    """Which moment of the recording and of the score each video frame shows.
+
+    The video is: `intro` seconds of opening card, the excerpt `[start, start + length)` of the
+    recording, then the closing card. Renderers see audio time counted from the start of the
+    excerpt (negative during the opening card); the score stays at the excerpt's first moment
+    during the opening card and at its last during the closing one."""
+
+    warp: TimeWarp
+    fps: int
+    start: float
+    length: float
+    intro: float
+
+    def at(self, n: int) -> tuple[float, float]:
+        """(score time, audio time from the start of the excerpt) of frame `n`."""
+        rel = n / self.fps - self.intro
+        return self.warp.to_score(self.start + min(max(rel, 0.0), self.length)), rel
+
+    def to_audio(self, score_time: float) -> float:
+        return self.warp.to_audio(score_time) - self.start
 
 
 def _size(text: str) -> tuple[int, int]:
@@ -98,29 +137,28 @@ def _make_renderer(score, opts: dict):
 _WORKER: dict = {}
 
 
-def _worker_init(score, opts, warp, fps, total, intro):
+def _worker_init(score, opts, clock):
     cv2.setNumThreads(1)  # the processes are the parallelism
     renderer = _make_renderer(score, opts)
-    renderer.to_audio = warp.to_audio
-    _WORKER.update(renderer=renderer, warp=warp, fps=fps, total=total, intro=intro)
+    renderer.to_audio = clock.to_audio
+    _WORKER.update(renderer=renderer, clock=clock)
+
+
+def _frame(renderer, clock: _Clock, n: int) -> bytes:
+    score_time, audio_time = clock.at(n)
+    return renderer.frame(score_time, audio_time=audio_time, total=clock.length).tobytes()
 
 
 def _worker_frames(span: tuple[int, int]) -> list[bytes]:
-    renderer, warp, fps, total, intro = (
-        _WORKER[k] for k in ("renderer", "warp", "fps", "total", "intro")
-    )
-    out = []
-    for n in range(*span):
-        t = n / fps - intro  # audio time: negative while the opening card is up
-        out.append(renderer.frame(warp.to_score(t), audio_time=t, total=total).tobytes())
-    return out
+    return [_frame(_WORKER["renderer"], _WORKER["clock"], n) for n in range(*span)]
 
 
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
     cinematic = args.style == "cinematic"
-    if args.scale is None:  # sizes chosen for 1080p; keep the same proportions at any height
-        args.scale = max(round((110 if cinematic else 80) * height / 1080), 20)
+    if args.scale is None:  # sizes chosen for 1080p; the smaller side sets the proportion, so a
+        # vertical 1080x1920 video gets the same notation size as a horizontal 1920x1080 one
+        args.scale = max(round((110 if cinematic else 80) * min(width, height) / 1080), 20)
     if (args.intro or args.outro or args.credit) and not cinematic:
         raise ValueError("--intro, --outro and --credit need --style cinematic")
     if args.credit and not args.outro:
@@ -201,22 +239,26 @@ def _render(args: argparse.Namespace) -> int:
     warp = build_warp(
         score, audio_duration=audio_duration, offset=args.offset, fit=args.fit, anchors=anchors
     )
+    music_end = audio_duration or (warp.to_audio(score.duration) + args.tail)
+    start = args.start or 0.0
+    end = min(args.end, music_end) if args.end is not None else music_end
+    if not 0 <= start < end:
+        raise ValueError(f"--from must come before --to (and before the end, {music_end:.1f} s)")
+    if args.preview is not None:  # the excerpt and cards are not used for a still
+        start, end, args.intro = 0.0, music_end, 0.0
+    clock = _Clock(warp, args.fps, start, end - start, args.intro)
     if renderer is not None:
-        renderer.to_audio = warp.to_audio  # screen swaps are timed on the recording
+        renderer.to_audio = clock.to_audio  # screen swaps are timed on the recording
 
     if args.preview is not None:
         out = Path(args.output or "preview.png")
-        total_p = audio_duration or (warp.to_audio(score.duration) + args.tail)
-        renderer.frame(warp.to_score(args.preview), audio_time=args.preview, total=total_p).save(
-            out
-        )
+        score_time = warp.to_score(args.preview)
+        renderer.frame(score_time, audio_time=args.preview, total=music_end).save(out)
         print(f"wrote {out}")
         return 0
 
     require_ffmpeg()
-    total_s = (
-        (audio_duration or (warp.to_audio(score.duration) + args.tail)) + args.intro + args.outro
-    )
+    total_s = args.intro + clock.length + args.outro
     n_frames = math.ceil(total_s * args.fps)
     out = Path(args.output or Path(args.score).with_suffix(".mp4"))
 
@@ -229,24 +271,18 @@ def _render(args: argparse.Namespace) -> int:
         for n in range(n_frames):
             if n % max(n_frames // 10, 1) == 0:
                 print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
-            t = n / args.fps - args.intro
-            yield renderer.frame(
-                warp.to_score(t), audio_time=t, total=total_s - args.intro - args.outro
-            ).tobytes()
+            yield _frame(renderer, clock, n)
 
     def frames_parallel():
         spans = [(a, min(a + CHUNK, n_frames)) for a in range(0, n_frames, CHUNK)]
         ctx = multiprocessing.get_context("spawn")  # same everywhere, Windows included
-        with ctx.Pool(
-            jobs,
-            _worker_init,
-            (score, opts, warp, args.fps, total_s - args.intro - args.outro, args.intro),
-        ) as pool:
+        with ctx.Pool(jobs, _worker_init, (score, opts, clock)) as pool:
             for (first, _), chunk in zip(spans, pool.imap(_worker_frames, spans), strict=True):
                 progress(first)
                 yield from chunk
 
     frames = frames_single if renderer is not None else frames_parallel
+    excerpt = args.start is not None or args.end is not None
     encode(
         frames(),
         size=args.size,
@@ -255,7 +291,10 @@ def _render(args: argparse.Namespace) -> int:
         audio=args.audio,
         crf=args.crf,
         audio_delay=args.intro,
-        duration=total_s if (args.intro or args.outro) else None,
+        duration=total_s if (args.intro or args.outro or excerpt) else None,
+        audio_start=start,
+        audio_length=clock.length if excerpt else None,
+        fade_out=args.end is not None and end < music_end,
     )
     print(f"wrote {out} ({n_frames} frames, {total_s:.1f} s)")
     return 0
@@ -300,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         "--scale",
         type=int,
         default=None,
-        help="notation size in %% (default: plain 80, cinematic 110 at 1080p, in proportion otherwise)",
+        help="notation size in %% (default: plain 80, cinematic 110 at 1080p, in proportion to the smaller side otherwise)",
     )
     render.add_argument(
         "--systems-per-page", type=int, metavar="N", help="max staff systems on screen at once"
@@ -381,6 +420,20 @@ def main(argv: list[str] | None = None) -> int:
         help="find the anchors from the audio itself (see also the `sync` command)",
     )
     render.add_argument("--tail", type=float, default=1.0, help="seconds after the end (silent)")
+    render.add_argument(
+        "--from",
+        dest="start",
+        type=_clock_time,
+        metavar="TIME",
+        help="start the video at this moment of the recording, e.g. 1:10 (for a short excerpt)",
+    )
+    render.add_argument(
+        "--to",
+        dest="end",
+        type=_clock_time,
+        metavar="TIME",
+        help="end the video at this moment of the recording; the music fades out",
+    )
     render.add_argument(
         "--preview", type=float, metavar="SECONDS", help="write one PNG frame at this audio time"
     )

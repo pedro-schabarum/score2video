@@ -36,20 +36,37 @@ def encode(
     crf: int = 20,
     audio_delay: float = 0.0,
     duration: float | None = None,
+    audio_start: float = 0.0,
+    audio_length: float | None = None,
+    fade_out: bool = False,
 ) -> None:
-    """Pipe raw RGB frames to ffmpeg. With audio, the video stops when the audio does."""
+    """Pipe raw RGB frames to ffmpeg. With audio, the video stops when the audio does.
+
+    `audio_start`/`audio_length` take an excerpt of the recording (with a short fade-in so the cut
+    does not click, and with `fade_out` a fade at its end); `audio_delay` holds the music back
+    while an opening card is shown; `duration` fixes the length when the video outlasts it."""
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}", "-r", str(fps),
         "-i", "-",
     ]  # fmt: skip
+    filters = []
     if audio:
+        if audio_start > 0:
+            cmd += ["-ss", f"{audio_start:.3f}"]
+            filters.append("afade=t=in:st=0:d=0.15")  # an excerpt cut mid-note must not click
+        if audio_length is not None:
+            cmd += ["-t", f"{audio_length:.3f}"]
+            if fade_out:
+                fade = min(1.5, audio_length / 3)
+                filters.append(f"afade=t=out:st={audio_length - fade:.3f}:d={fade:.3f}")
         if audio_delay > 0:  # the music starts after an opening card
-            cmd += ["-itsoffset", f"{audio_delay:.3f}"]
+            filters.append(f"adelay={round(audio_delay * 1000)}:all=1")
         cmd += ["-i", str(audio)]
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
-    if audio and duration:  # the video outlasts the music (an opening or closing card)
-        cmd += ["-af", "apad", "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.3f}"]
+    if audio and duration:  # the video outlasts the music (opening or closing card, excerpt)
+        chain = ",".join([*filters, "apad"])
+        cmd += ["-af", chain, "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.3f}"]
     elif audio:
         cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
     cmd += ["-movflags", "+faststart", str(out)]

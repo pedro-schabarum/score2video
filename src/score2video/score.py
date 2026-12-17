@@ -9,6 +9,7 @@ from pathlib import Path
 import verovio
 
 _SVG_NS = "http://www.w3.org/2000/svg"
+verovio.enableLog(verovio.LOG_ERROR)  # layout warnings (tight justification...) are only noise here
 ET.register_namespace("", _SVG_NS)
 ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 

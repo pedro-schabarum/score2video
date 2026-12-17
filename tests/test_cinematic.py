@@ -216,3 +216,46 @@ def test_swap_is_timed_on_the_recording_not_on_the_written_tempo(score):
 
 def test_credit_without_outro_is_an_error():
     assert main(["render", str(EXAMPLE), "--style", "cinematic", "--credit", "x"]) == 1
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_excerpt_keeps_only_that_stretch_of_the_music(tmp_path):
+    audio = tmp_path / "tone.wav"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=8", str(audio)],
+        check=True,
+    )
+    out = tmp_path / "x.mp4"
+    code = main(["render", str(EXAMPLE), str(audio), "--style", "cinematic", "--size", "640x360",
+                 "--fps", "4", "--intro", "1", "--from", "0:02", "--to", "5", "--jobs", "1",
+                 "-o", str(out)])  # fmt: skip
+    assert code == 0
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=duration", "-of", "default=nw=1:nk=1", str(out)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    video, sound = (float(x) for x in probe.stdout.split())
+    assert video == pytest.approx(4.0, abs=0.35) and sound == pytest.approx(4.0, abs=0.35)
+
+
+def test_excerpt_must_be_in_order():
+    args = ["render", str(EXAMPLE), "--style", "cinematic", "--preview", "1"]
+    assert main([*args, "--from", "5", "--to", "3"]) == 1
+
+
+def test_clock_times_and_excerpt_clock():
+    import argparse
+
+    from score2video.cli import _Clock, _clock_time
+    from score2video.sync import TimeWarp
+
+    assert (
+        _clock_time("70") == 70 and _clock_time("1:10.5") == 70.5 and _clock_time("1:00:00") == 3600
+    )
+    with pytest.raises(argparse.ArgumentTypeError):
+        _clock_time("1m10")
+    clock = _Clock(TimeWarp([0.0, 10.0], [1.0, 21.0]), fps=10, start=5.0, length=4.0, intro=2.0)
+    assert clock.at(0) == (pytest.approx(2.0), pytest.approx(-2.0))  # card: score held at the start
+    assert clock.at(40) == (pytest.approx(3.0), pytest.approx(2.0))  # 7 s into the recording
+    assert clock.at(90)[0] == pytest.approx(4.0)  # closing card: held at the end of the excerpt
+    assert clock.to_audio(2.0) == pytest.approx(0.0)

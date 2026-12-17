@@ -111,3 +111,19 @@ def test_default_scale_follows_the_video_height(monkeypatch, tmp_path):
     args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "960x540"]
     assert cli.main([*args, "--preview", "1", "-o", str(out)]) == 0
     assert seen["scale"] == 55
+
+
+def test_default_scale_follows_the_smaller_side_for_vertical_video(monkeypatch, tmp_path):
+    from score2video import cli
+
+    seen = {}
+    real = cli.load_score
+
+    def spy(path, **kw):
+        seen.update(kw)
+        return real(path, **kw)
+
+    monkeypatch.setattr(cli, "load_score", spy)
+    args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "540x960"]
+    assert cli.main([*args, "--preview", "1", "-o", str(tmp_path / "v.png")]) == 0
+    assert seen["scale"] == 55  # as for 960x540

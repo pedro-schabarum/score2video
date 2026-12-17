@@ -189,8 +189,11 @@ def _build_screen(
     rows = np.where(np.maximum(static, ink).max(axis=1) > 20)[0]
     dy = round(height * centre - (rows[0] + rows[-1]) / 2) if len(rows) else 0
     static, ink = _shift_rows(static, dy), _shift_rows(ink, dy)
-    y0 = max(int(rows[0] + dy) - 24, 0) if len(rows) else 0
-    y1 = min(int(rows[-1] + dy) + 24, height) if len(rows) else height
+    radius = max(height / 130, 4) * glow_gain**0.5  # blur of the glow around each note
+    margin = int(radius * 3) + 2
+    pad = max(24, margin + 4)  # room above and below the ink for its glow, so it is never cut
+    y0 = max(int(rows[0] + dy) - pad, 0) if len(rows) else 0
+    y1 = min(int(rows[-1] + dy) + pad, height) if len(rows) else height
 
     band_ink = ink[y0:y1]
     xs: list[float] = []
@@ -216,8 +219,6 @@ def _build_screen(
     bounds = np.maximum.accumulate(np.array(bounds))
     pidx = np.searchsorted(bounds, np.arange(width), side="right") - 1
     t_pop = np.where(pidx >= 0, np.array(ts)[np.maximum(pidx, 0)], ts[0] - 10.0)
-    radius = max(height / 130, 4) * glow_gain**0.5
-    margin = int(radius * 3) + 2
     cuts = [0, *[int(b) for b in bounds[1:]], width]
     halos = []
     for i, t_i in enumerate(ts):
@@ -709,7 +710,7 @@ class CinematicRenderer:
             out = self._card_frame(bg)
         elif self.intro and audio_time < 0:
             weight = (audio_time + cross) / cross
-            out = self._glide(bg, weight, 0.0, audio_time)
+            out = self._glide(bg, weight, score_time, audio_time)
         elif closing and audio_time >= total:
             out = self._card_frame(bg)
             if self._credits:
