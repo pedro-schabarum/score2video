@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+
 import numpy as np
 import pytest
 
@@ -95,3 +98,18 @@ def test_pop_reveal_boundaries_never_go_backwards_and_render(score):
 def test_reveal_must_be_known(score):
     with pytest.raises(ValueError):
         CinematicRenderer(score, size=SIZE, reveal="slide")
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_cinematic_video_renders_with_one_or_more_processes(tmp_path, jobs):
+    out = tmp_path / f"c{jobs}.mp4"
+    code = main(["render", str(EXAMPLE), "--style", "cinematic", "--size", "640x360", "--fps", "4",
+                 "--tail", "1", "--jobs", str(jobs), "-o", str(out)])  # fmt: skip
+    assert code == 0
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames", "-of", "default=nw=1:nk=1", str(out)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    assert int(probe.stdout) > 40

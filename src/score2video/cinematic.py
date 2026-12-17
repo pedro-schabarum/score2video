@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 import resvg_py
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -134,6 +135,9 @@ class _Screen:
     key_t: np.ndarray  # ... against time
     taper: np.ndarray  # (h,) vertical falloff of the travelling light
     first_t: float
+    static_a: np.ndarray | None = None  # staves at their opacity, uint8
+    full_a: np.ndarray | None = None  # staves + all notes, uint8
+    ice_img: np.ndarray | None = None  # solid ice-white band, uint8
 
 
 def _build_screen(
@@ -330,11 +334,30 @@ class CinematicRenderer:
             for i, svg in enumerate(score.pages)
         ]
         self._background = _prepare_background(background, size)
-        self._text = _text_layer(size, title, subtitle, author)
+        text = _text_layer(size, title, subtitle, author)
+        self._text = None
+        if text:
+            rows, rgb, alpha = text
+            keep = np.rint(255 * (1 - alpha)).astype(np.uint8)
+            self._text = (
+                rows,
+                np.repeat(keep, 3, axis=2),
+                np.clip(np.rint(rgb * alpha), 0, 255).astype(np.uint8),
+            )
         rng = np.random.default_rng(3)
-        self._grain = [
-            np.rint(rng.normal(0, 2.2, (size[1], size[0], 1))).astype(np.int16) for _ in range(6)
-        ]
+        for sc in self.screens:
+            sc.static_a = np.rint(sc.static * STAFF_OPACITY).astype(np.uint8)
+            sc.full_a = np.maximum(sc.static_a, sc.ink)
+            sc.ice_img = np.empty((sc.y1 - sc.y0, size[0], 3), np.uint8)
+            sc.ice_img[:] = ICE.astype(np.uint8)
+        self._bg_np = np.array(self._background)
+        rng = np.random.default_rng(3)
+        self._grain = []  # (add, subtract) pairs of uint8 noise, applied with saturation
+        for _ in range(4):
+            noise = np.rint(rng.normal(0, 2.2, (size[1], size[0]))).astype(np.int16)
+            plus = np.repeat(np.clip(noise, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+            minus = np.repeat(np.clip(-noise, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+            self._grain.append((plus, minus))
         self._tick = 0
 
     # -- pieces of a frame
@@ -342,29 +365,39 @@ class CinematicRenderer:
     def _zoomed_background(self, progress: float) -> np.ndarray:
         w, h = self.size
         z = 1 + ZOOM * min(max(progress, 0.0), 1.0)
-        box = ((w - w / z) / 2, (h - h / z) / 2, (w + w / z) / 2, (h + h / z) / 2)
-        return np.array(self._background.resize(self.size, Image.BILINEAR, box=box))
+        matrix = np.array([[z, 0, (1 - z) * w / 2], [0, z, (1 - z) * h / 2]], np.float32)
+        return cv2.warpAffine(self._bg_np, matrix, (w, h), flags=cv2.INTER_LINEAR)
+
+    @staticmethod
+    def _add_float(band: np.ndarray, x0: int, x1: int, fn) -> None:
+        """Apply `fn` (float32 piece in, float32 out) to the columns x0:x1 of a uint8 band."""
+        if x1 > x0:
+            piece = band[:, x0:x1].astype(np.float32)
+            band[:, x0:x1] = np.clip(fn(piece), 0, 255).astype(np.uint8)
 
     def _screen_on(self, bg: np.ndarray, index: int, t: float) -> np.ndarray:
         """The background with screen `index` drawn at score time `t`."""
         s = self.screens[index]
-        out = bg.copy()
-        band = out[s.y0 : s.y1].astype(np.float32)
-
-        band += (ICE - band) * (s.static.astype(np.float32)[..., None] * (STAFF_OPACITY / 255))
-
+        width = self.size[0]
         pop = self.reveal == "pop"
         tc = s.t_pop if pop else s.t_cols
         edge = float(np.interp(t, s.key_t, s.key_x)) + WIPE_AHEAD
         settled = int(np.searchsorted(tc, t - self.settle, side="right"))
         shown = int(np.searchsorted(tc, t, side="right"))
         if not pop:
-            shown = max(shown, min(int(edge) + 1, self.size[0]))
+            shown = max(shown, min(int(edge) + 1, width))
         settled = min(settled, shown)
-        if settled > 0:
-            seg = band[:, :settled]
-            seg += (ICE - seg) * (s.ink[:, :settled].astype(np.float32)[..., None] / 255)
-        if shown > settled:
+
+        # staves everywhere, and the notes that have settled, in one saturating uint8 blend
+        alpha = s.static_a.copy()
+        alpha[:, :settled] = s.full_a[:, :settled]
+        alpha3 = cv2.merge([alpha, alpha, alpha])
+        band = cv2.add(
+            cv2.multiply(bg[s.y0 : s.y1], cv2.bitwise_not(alpha3), scale=1 / 255),
+            cv2.multiply(s.ice_img, alpha3, scale=1 / 255),
+        )
+
+        if shown > settled:  # the notes that are appearing now, with their warm colour
             cols = np.arange(settled, shown)
             age = t - tc[settled:shown]
             if pop:
@@ -376,9 +409,10 @@ class CinematicRenderer:
             if self.glow > 1:  # a white-hot flash in the first instants of the note
                 flash = np.clip(1 - age / 0.22, 0, 1) ** 2 * min(self.glow - 1, 1)
                 colour = colour + (HOT - colour) * flash[:, None]
-            seg = band[:, settled:shown]
             cover = s.ink[:, settled:shown].astype(np.float32) / 255 * appear
-            seg += (colour[None] - seg) * cover[..., None]
+            self._add_float(
+                band, settled, shown, lambda seg: seg + (colour[None] - seg) * cover[..., None]
+            )
 
         # halos: one per note, drawn whole over everything (never cut by the reveal)
         for gx, garr, gt in s.halos:
@@ -386,22 +420,26 @@ class CinematicRenderer:
             if age < 0 or age >= self.settle:
                 continue
             level = (1 - age / self.settle) ** 1.5 * min(age / POP_FADE, 1.0)
-            x1h = min(gx + garr.shape[1], self.size[0])
-            if x1h <= gx:
-                continue
-            piece = band[:, gx:x1h]
-            piece += (
-                garr[:, : x1h - gx].astype(np.float32) / 255 * (level * GLOW_STRENGTH * self.glow)
-            )[..., None] * WARM
+            x1h = min(gx + garr.shape[1], width)
+            gain = level * GLOW_STRENGTH * self.glow
+            self._add_float(
+                band,
+                gx,
+                x1h,
+                lambda seg, g=garr, w=x1h - gx, k=gain: (
+                    seg + (g[:, :w].astype(np.float32) / 255 * k)[..., None] * WARM
+                ),
+            )
 
         x = float(np.interp(t, s.key_t, s.key_x))
-        x0, x1 = max(int(x - 3 * LIGHT_SIGMA), 0), min(int(x + 3 * LIGHT_SIGMA), self.size[0])
+        x0, x1 = max(int(x - 3 * LIGHT_SIGMA), 0), min(int(x + 3 * LIGHT_SIGMA), width)
         if x1 > x0:
             profile = np.exp(-(((np.arange(x0, x1) - x) / LIGHT_SIGMA) ** 2)) * LIGHT_ALPHA
-            seg = band[:, x0:x1]
-            seg += (LIGHT - seg) * (s.taper[:, None] * profile[None, :])[..., None]
+            weight = (s.taper[:, None] * profile[None, :])[..., None]
+            self._add_float(band, x0, x1, lambda seg: seg + (LIGHT - seg) * weight)
 
-        out[s.y0 : s.y1] = np.clip(band, 0, 255).astype(np.uint8)
+        out = bg.copy()
+        out[s.y0 : s.y1] = band
         return out
 
     def _which_screens(self, t: float) -> tuple[int, int, float]:
@@ -424,22 +462,19 @@ class CinematicRenderer:
         out = self._screen_on(bg, first, score_time)
         if second != first:
             other = self._screen_on(bg, second, score_time)
-            out = (out.astype(np.float32) * (1 - mix) + other.astype(np.float32) * mix).astype(
-                np.uint8
-            )
+            out = cv2.addWeighted(out, 1 - mix, other, mix, 0)
 
         if self._text:
-            rows, rgb, alpha = self._text
-            region = out[rows].astype(np.float32)
-            out[rows] = np.clip(region * (1 - alpha) + rgb * alpha, 0, 255).astype(np.uint8)
+            rows, keep, add = self._text
+            out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
 
         self._tick += 1
-        grained = out.astype(np.int16) + self._grain[self._tick % len(self._grain)]
-        out = np.clip(grained, 0, 255).astype(np.uint8)
+        plus, minus = self._grain[self._tick % len(self._grain)]
+        out = cv2.subtract(cv2.add(out, plus), minus)
 
         fade = min(audio_time / FADE_IN, 1.0)
         if total:
             fade = min(fade, max((total - audio_time) / FADE_OUT, 0.0))
         if fade < 1.0:
-            out = (out.astype(np.float32) * max(fade, 0.0)).astype(np.uint8)
+            out = cv2.convertScaleAbs(out, alpha=max(fade, 0.0))
         return Image.fromarray(out)

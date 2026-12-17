@@ -40,8 +40,9 @@ score2video render score.musicxml recording.mp3 --style cinematic \
 ```
 
 `--reveal pop` makes each note appear whole at its attack instead of the default smooth left-to-right wipe (better for rhythmic music). `--glow 2` (or more) makes each note flash white-hot as it appears and leave a bigger halo, for music that needs more attention (`--glow 0` turns the glow off). Without `--background` a dark smoky backdrop is generated. `--scale` defaults to 110 here (80 for the
-plain style); `--auto-layout` works too and keeps one system per screen. Rendering costs about
-0.1 s per frame on two cores.
+plain style); `--auto-layout` works too and keeps one system per screen. Frames are rendered by several
+processes (`--jobs N`, default: the number of cores, at most 4): about 35 ms per frame, so
+roughly 1.5 minutes for a 72 s video on two cores.
 
 ### Fast pieces: automatic layout
 

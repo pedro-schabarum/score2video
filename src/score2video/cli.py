@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import multiprocessing
+import os
 import sys
 from pathlib import Path
 
+import cv2
 from PIL import Image
 
 from . import __version__
@@ -18,6 +21,8 @@ from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
 from .score import load_score
 from .sync import build_warp, load_anchors
+
+CHUNK = 6  # frames a worker returns at once
 
 
 def _size(text: str) -> tuple[int, int]:
@@ -61,6 +66,46 @@ def _sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _make_renderer(score, opts: dict):
+    if opts["cinematic"]:
+        art = Image.open(opts["background"]) if opts["background"] else None
+        return CinematicRenderer(
+            score,
+            size=opts["size"],
+            background=art,
+            title=opts["title"],
+            subtitle=opts["subtitle"],
+            author=opts["author"],
+            glow=opts["glow"],
+            reveal=opts["reveal"],
+        )
+    return FrameRenderer(
+        score,
+        size=opts["size"],
+        theme=opts["theme"],
+        accent=opts["accent"],
+        center=opts["center"],
+    )
+
+
+# One renderer per worker process, built once by the pool initializer.
+_WORKER: dict = {}
+
+
+def _worker_init(score, opts, warp, fps, total):
+    cv2.setNumThreads(1)  # the processes are the parallelism
+    _WORKER.update(renderer=_make_renderer(score, opts), warp=warp, fps=fps, total=total)
+
+
+def _worker_frames(span: tuple[int, int]) -> list[bytes]:
+    renderer, warp, fps, total = (_WORKER[k] for k in ("renderer", "warp", "fps", "total"))
+    out = []
+    for n in range(*span):
+        t = n / fps
+        out.append(renderer.frame(warp.to_score(t), audio_time=t, total=total).tobytes())
+    return out
+
+
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
     cinematic = args.style == "cinematic"
@@ -92,26 +137,21 @@ def _render(args: argparse.Namespace) -> int:
         scale=args.scale,
         systems_per_page=args.systems_per_page,
     )
-    if cinematic:
-        art = Image.open(args.background) if args.background else None
-        renderer = CinematicRenderer(
-            score,
-            size=args.size,
-            background=art,
-            title=args.title or "",
-            subtitle=args.subtitle or "",
-            author=args.author or "",
-            glow=args.glow,
-            reveal=args.reveal,
-        )
-    else:
-        renderer = FrameRenderer(
-            score,
-            size=args.size,
-            theme=args.theme,
-            accent=args.accent,
-            center=bool(args.systems_per_page),
-        )
+    opts = {
+        "size": args.size,
+        "cinematic": cinematic,
+        "background": args.background,
+        "title": args.title or "",
+        "subtitle": args.subtitle or "",
+        "author": args.author or "",
+        "glow": args.glow,
+        "reveal": args.reveal,
+        "theme": args.theme,
+        "accent": args.accent,
+        "center": bool(args.systems_per_page),
+    }
+    jobs = args.jobs if args.jobs else min(os.cpu_count() or 1, 4)
+    renderer = _make_renderer(score, opts) if (args.preview is not None or jobs == 1) else None
 
     if args.audio:
         require_ffmpeg()
@@ -151,14 +191,27 @@ def _render(args: argparse.Namespace) -> int:
     n_frames = math.ceil(total_s * args.fps)
     out = Path(args.output or Path(args.score).with_suffix(".mp4"))
 
-    def frames():
+    def progress(n: int) -> None:
         step = max(n_frames // 10, 1)
+        if n % step < CHUNK:
+            print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
+
+    def frames_single():
         for n in range(n_frames):
-            if n % step == 0:
+            if n % max(n_frames // 10, 1) == 0:
                 print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
             t = n / args.fps
             yield renderer.frame(warp.to_score(t), audio_time=t, total=total_s).tobytes()
 
+    def frames_parallel():
+        spans = [(a, min(a + CHUNK, n_frames)) for a in range(0, n_frames, CHUNK)]
+        ctx = multiprocessing.get_context("spawn")  # same everywhere, Windows included
+        with ctx.Pool(jobs, _worker_init, (score, opts, warp, args.fps, total_s)) as pool:
+            for (first, _), chunk in zip(spans, pool.imap(_worker_frames, spans), strict=True):
+                progress(first)
+                yield from chunk
+
+    frames = frames_single if renderer is not None else frames_parallel
     encode(frames(), size=args.size, fps=args.fps, out=out, audio=args.audio, crf=args.crf)
     print(f"wrote {out} ({n_frames} frames, {total_s:.1f} s)")
     return 0
@@ -193,6 +246,12 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument("-o", "--output", help="output path (default: <score>.mp4)")
     render.add_argument("--size", type=_size, default=(1920, 1080), help="video size (1920x1080)")
     render.add_argument("--fps", type=int, default=30)
+    render.add_argument(
+        "--jobs",
+        type=int,
+        default=0,
+        help="processes used to render frames (default: number of cores, at most 4)",
+    )
     render.add_argument(
         "--scale", type=int, default=None, help="notation size in %% (plain 80, cinematic 110)"
     )
