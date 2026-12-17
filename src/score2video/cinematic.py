@@ -127,7 +127,7 @@ class _Screen:
     y1: int  # rows of the band that holds the system
     static: np.ndarray  # (h, W) uint8 coverage
     ink: np.ndarray
-    glow: np.ndarray  # blurred ink, for the halo
+    halos: list  # (x, blurred ink of one note, attack time): the glow around each note
     t_cols: np.ndarray  # (W,) score time at which each column is revealed (wipe)
     t_pop: np.ndarray  # (W,) same for --reveal pop: boundaries sit in the gaps between notes
     key_x: np.ndarray  # cursor path: x ...
@@ -156,13 +156,6 @@ def _build_screen(
     y1 = min(int(rows[-1] + dy) + 24, height) if len(rows) else height
 
     band_ink = ink[y0:y1]
-    glow = np.array(
-        Image.fromarray(band_ink).filter(
-            ImageFilter.GaussianBlur(radius=max(height / 130, 4) * glow_gain**0.5)
-        )
-    )
-    glow = np.clip(glow.astype(np.float32) * 2.2, 0, 255).astype(np.uint8)
-
     xs: list[float] = []
     ts: list[float] = []
     for key in timeline.keys:
@@ -186,13 +179,29 @@ def _build_screen(
     bounds = np.maximum.accumulate(np.array(bounds))
     pidx = np.searchsorted(bounds, np.arange(width), side="right") - 1
     t_pop = np.where(pidx >= 0, np.array(ts)[np.maximum(pidx, 0)], ts[0] - 10.0)
+    radius = max(height / 130, 4) * glow_gain**0.5
+    margin = int(radius * 3) + 2
+    cuts = [0, *[int(b) for b in bounds[1:]], width]
+    halos = []
+    for i, t_i in enumerate(ts):
+        c0, c1 = cuts[i], cuts[i + 1]
+        if c1 <= c0:
+            continue
+        x0 = max(c0 - margin, 0)
+        x1 = min(c1 + margin, width)
+        crop = np.zeros((band_ink.shape[0], x1 - x0), np.uint8)
+        crop[:, c0 - x0 : c1 - x0] = band_ink[:, c0:c1]
+        if not crop.any():
+            continue
+        blurred = np.array(Image.fromarray(crop).filter(ImageFilter.GaussianBlur(radius=radius)))
+        halos.append((x0, np.clip(blurred.astype(np.float32) * 2.2, 0, 255).astype(np.uint8), t_i))
     h = y1 - y0
     return _Screen(
         y0=y0,
         y1=y1,
         static=static[y0:y1],
         ink=band_ink,
-        glow=glow,
+        halos=halos,
         t_cols=t_cols,
         t_pop=t_pop,
         key_x=np.array(xs),
@@ -370,12 +379,20 @@ class CinematicRenderer:
             seg = band[:, settled:shown]
             cover = s.ink[:, settled:shown].astype(np.float32) / 255 * appear
             seg += (colour[None] - seg) * cover[..., None]
-            halo = (
-                s.glow[:, settled:shown].astype(np.float32)
-                / 255
-                * (warmth * appear * GLOW_STRENGTH * self.glow)
-            )
-            seg += halo[..., None] * WARM
+
+        # halos: one per note, drawn whole over everything (never cut by the reveal)
+        for gx, garr, gt in s.halos:
+            age = t - gt
+            if age < 0 or age >= self.settle:
+                continue
+            level = (1 - age / self.settle) ** 1.5 * min(age / POP_FADE, 1.0)
+            x1h = min(gx + garr.shape[1], self.size[0])
+            if x1h <= gx:
+                continue
+            piece = band[:, gx:x1h]
+            piece += (
+                garr[:, : x1h - gx].astype(np.float32) / 255 * (level * GLOW_STRENGTH * self.glow)
+            )[..., None] * WARM
 
         x = float(np.interp(t, s.key_t, s.key_x))
         x0, x1 = max(int(x - 3 * LIGHT_SIGMA), 0), min(int(x + 3 * LIGHT_SIGMA), self.size[0])
