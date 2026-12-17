@@ -81,6 +81,7 @@ def _make_renderer(score, opts: dict):
             intro=opts["intro"],
             outro=opts["outro"],
             credits=opts["credits"],
+            scroll=opts["scroll"],
         )
     return FrameRenderer(
         score,
@@ -88,6 +89,7 @@ def _make_renderer(score, opts: dict):
         theme=opts["theme"],
         accent=opts["accent"],
         center=opts["center"],
+        scroll=opts["scroll"],
     )
 
 
@@ -122,6 +124,11 @@ def _render(args: argparse.Namespace) -> int:
         raise ValueError("--intro, --outro and --credit need --style cinematic")
     if args.credit and not args.outro:
         raise ValueError("--credit lines go on the closing card: add --outro SECONDS")
+    scroll = None if args.layout == "pages" else args.layout
+    if scroll and args.auto_layout:
+        raise ValueError(
+            "--auto-layout chooses page sizes; it does not apply to --layout scroll/slide"
+        )
     if cinematic:
         args.systems_per_page = 1
     if args.auto_layout:
@@ -147,6 +154,7 @@ def _render(args: argparse.Namespace) -> int:
         height=height,
         scale=args.scale,
         systems_per_page=args.systems_per_page,
+        strip=bool(scroll),
     )
     opts = {
         "size": args.size,
@@ -163,6 +171,7 @@ def _render(args: argparse.Namespace) -> int:
         "theme": args.theme,
         "accent": args.accent,
         "center": bool(args.systems_per_page),
+        "scroll": scroll,
     }
     jobs = args.jobs if args.jobs else min(os.cpu_count() or 1, 4)
     renderer = _make_renderer(score, opts) if (args.preview is not None or jobs == 1) else None
@@ -293,6 +302,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     render.add_argument(
         "--systems-per-page", type=int, metavar="N", help="max staff systems on screen at once"
+    )
+    render.add_argument(
+        "--layout",
+        choices=("pages", "scroll", "slide"),
+        default="pages",
+        help="pages: screens that swap (default); scroll: one long line that runs under a fixed "
+        "reading point; slide: the line stands still and slides on near the right edge",
     )
     auto = render.add_argument_group("automatic layout")
     auto.add_argument(

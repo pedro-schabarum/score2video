@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Scrolling layouts: `--layout scroll` (one long line under a fixed reading point, smoothed, slows
+  and stops with the recording) and `--layout slide` (the line stands still and slides on near the
+  right edge). The clef and key signature stay at the left edge; in the cinematic style the notes to
+  come are shown dimmed. Both styles.
+
 ## 0.2.0 (2026-12-17)
 
 ### Cinematic style (`--style cinematic`)

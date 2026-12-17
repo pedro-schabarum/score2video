@@ -21,7 +21,7 @@
 
 ## 2. Layout and checking tools
 
-- **Scrolling layout** as an alternative to pages: no page turns, for fast or long pieces.
+- ~~Scrolling layout~~ done: `--layout scroll` and `--layout slide`.
 - **Sync report**: a picture of the waveform with detected onsets, matched attacks and anchors,
   so a bad match is found without watching the whole video.
 - Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.

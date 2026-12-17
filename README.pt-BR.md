@@ -46,6 +46,15 @@ Ajustes do estilo:
 - `--outro S` e `--credit "linha"`: cartão de encerramento de S segundos: a partitura some, título e autor deslizam de volta ao centro e as linhas de crédito (repita `--credit` para várias) aparecem antes do fade para o preto.
 - `--glow N`: intensidade do brilho. `1` é o padrão, `2` ou mais faz cada nota "estourar" em branco-quente com halo maior, `0` desliga. O halo de cada nota nunca é cortado pela revelação.
 
+### Rolagem
+
+Em vez de telas que trocam, a peça inteira pode virar uma linha só:
+
+- `--layout scroll`: a linha corre sem parar e a música é lida a cerca de um terço da tela. O movimento é suavizado e desacelera e para junto com a gravação (rit., fermatas).
+- `--layout slide`: a linha fica parada enquanto a música atravessa a tela; perto da borda direita ela desliza para a esquerda em menos de um segundo e o trecho continua logo depois da clave.
+
+Nos dois, a clave e a armadura ficam fixas na borda esquerda e a música se apaga logo antes delas. No estilo cinematográfico as notas que ainda vão soar aparecem esmaecidas e acendem no ataque. `--auto-layout` e `--systems-per-page` não se aplicam.
+
 ## Sincronia com uma gravação real
 
 ### Sincronia automática

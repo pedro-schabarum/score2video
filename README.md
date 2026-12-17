@@ -62,8 +62,26 @@ score2video render presto.musicxml presto.mp3 --auto-layout
 synthesised `presto.wav`: with `--scale 120 --systems-per-page 1` the screen changes every 2.4 s,
 with `--auto-layout` never faster than 6 s. Use `--min-scale` to set how small the notation may get.
 
-To choose by hand instead, show fewer measures at once with put one staff system per screen and enlarge the notation:
-`--systems-per-page 1 --scale 120` (about 4 measures per screen on a two-staff piano score)
+To choose by hand instead, put one staff system per screen and enlarge the notation:
+`--systems-per-page 1 --scale 120` (about 4 measures per screen on a two-staff piano score).
+
+### Scrolling layouts
+
+Instead of screens that swap, the whole piece can be engraved as one long line:
+
+```bash
+score2video render score.musicxml recording.mp3 --layout scroll   # runs under a fixed reading point
+score2video render score.musicxml recording.mp3 --layout slide    # stands still, slides on near the edge
+```
+
+- `scroll`: the line runs continuously and the music is read about a third of the way across. The
+  motion is smoothed, and it slows down and stops with the recording (ritardandi, fermatas).
+- `slide`: the line stays still while the music crosses the screen; near the right edge it slides
+  left in under a second and the passage goes on just after the clef.
+
+In both, the clef and key signature stay at the left edge and the music fades out just before
+them. In the cinematic style the notes still to come are shown dimmed and light up as they sound.
+`--auto-layout` and `--systems-per-page` do not apply.
 
 Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 24`, `--scale 70`
 (notation size), `--crf 18` (quality). Run `score2video render --help` for all of them.
@@ -149,7 +167,7 @@ and add an anchor there.
 
 ## Status and limitations
 
-Early version (0.1). Tested with a synthetic one-staff example; scores with several staves, chords,
+Early version (0.2). Tested with a synthetic one-staff example; scores with several staves, chords,
 tuplets, repeats and multi-movement files have **not** been exercised yet, so expect rough edges.
 Known limits:
 

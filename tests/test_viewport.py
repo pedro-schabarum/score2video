@@ -1,0 +1,93 @@
+import numpy as np
+import pytest
+
+from score2video.cinematic import CinematicRenderer
+from score2video.cli import main
+from score2video.frames import FrameRenderer
+from score2video.score import load_score
+from score2video.viewport import SLIDE_TIME, Viewport
+
+from .conftest import EXAMPLE
+
+# a steady piece: one note every half second, 100 px apart, on a strip that ends just after it
+KEY_T = np.arange(0, 20, 0.5)
+KEY_X = 200 + KEY_T * 200
+VIEW = 1000
+
+
+def _path(mode, **kw):
+    v = Viewport(KEY_T, KEY_X, strip_width=4300, view_width=VIEW, mode=mode, **kw)
+    ts = np.arange(-1, 21, 1 / 30)
+    return v, ts, np.array([v.at(t) for t in ts])
+
+
+def test_scroll_starts_still_moves_forward_smoothly_and_stops_at_the_end():
+    v, ts, left = _path("scroll")
+    assert left[0] == 0 and left[-1] == v.limit
+    assert (np.diff(left) >= 0).all()
+    assert np.abs(np.diff(left, 2)).max() <= 3  # no jolts: speed changes gently
+    mid = (ts > 6) & (ts < 14)  # steady part: the music is read at a fixed point
+    reading = np.interp(ts[mid], KEY_T, KEY_X) - left[mid]
+    assert np.ptp(reading) < 15 and abs(reading.mean() - v.read_at) < 15
+
+
+def test_slide_holds_still_and_moves_only_in_short_slides():
+    _, ts, left = _path("slide")
+    moving = np.diff(left) != 0
+    runs = np.diff(np.flatnonzero(np.diff(np.r_[0, moving.astype(int), 0])))[::2]
+    assert len(runs) >= 3 and runs.max() / 30 <= SLIDE_TIME + 0.1
+    cursor = np.interp(ts, KEY_T, KEY_X) - left
+    on_screen = (ts >= 0) & (ts <= KEY_T[-1])
+    assert cursor[on_screen].max() < VIEW  # the music never runs off the right edge
+
+
+def test_lead_keeps_the_music_clear_of_the_fixed_clef():
+    _, ts, left = _path("slide", lead=300)
+    cursor = np.interp(ts, KEY_T, KEY_X) - left
+    assert cursor[(ts > 3) & (ts < 19)].min() > 300
+
+
+def test_unknown_mode_is_an_error():
+    with pytest.raises(ValueError):
+        Viewport(KEY_T, KEY_X, strip_width=5000, view_width=VIEW, mode="spin")
+
+
+@pytest.fixture(scope="module")
+def strip():
+    return load_score(EXAMPLE, width=960, height=540, scale=55, strip=True)
+
+
+def test_strip_is_one_page_wider_than_the_video(strip):
+    assert len(strip.pages) == 1
+    width = float(strip.pages[0].split('width="')[1].split("px")[0])
+    assert width > 960
+
+
+@pytest.mark.parametrize("mode", ["scroll", "slide"])
+def test_cinematic_scrolling_frames_keep_the_clef_once_the_strip_has_moved(strip, mode):
+    r = CinematicRenderer(strip, size=(960, 540), scroll=mode)
+    assert r._header is not None
+    late = r.screens[0].key_t[-1] - 0.5
+    assert r.viewport.at(late) > 0
+    im = np.asarray(r.frame(late).convert("L"), np.float32)
+    s = r.screens[0]
+    hw = r._header.shape[1]
+    # clef and key signature drawn at the left edge of the band
+    assert im[s.y0 : s.y1, 5:hw].max() > 120
+
+
+@pytest.mark.parametrize("mode", ["scroll", "slide"])
+def test_plain_scrolling_frames_have_the_video_size(strip, mode):
+    r = FrameRenderer(strip, size=(960, 540), scroll=mode)
+    assert r.frame(r.timeline.keys[-1].t).size == (960, 540)
+
+
+def test_cli_layout_scroll_preview(tmp_path):
+    out = tmp_path / "s.png"
+    args = ["render", str(EXAMPLE), "--size", "640x360", "--layout", "scroll", "-o", str(out)]
+    assert main([*args, "--preview", "3"]) == 0 and out.exists()
+    assert main([*args, "--style", "cinematic", "--preview", "3"]) == 0
+
+
+def test_cli_scroll_and_auto_layout_do_not_mix():
+    assert main(["render", str(EXAMPLE), "--layout", "slide", "--auto-layout"]) == 1

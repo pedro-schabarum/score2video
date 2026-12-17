@@ -31,7 +31,12 @@ class Score:
 
 
 def _engrave(
-    path: str | Path, width: int, height: int, scale: int, systems_per_page: int | None
+    path: str | Path,
+    width: int,
+    height: int,
+    scale: int,
+    systems_per_page: int | None,
+    strip: bool = False,
 ) -> verovio.toolkit:
     """Load `path` into a Verovio toolkit laid out on `width` x `height` pixel pages.
 
@@ -51,7 +56,9 @@ def _engrave(
         "pageMarginTop": 80,
         "pageMarginBottom": 80,
     }
-    if systems_per_page:
+    if strip:  # the whole piece on one long system, for the scrolling layouts
+        options["breaks"] = "none"
+    elif systems_per_page:
         options["systemMaxPerPage"] = systems_per_page
     tk.setOptions(options)
     if not tk.loadFile(str(path)):
@@ -76,9 +83,11 @@ def load_score(
     height: int = 1080,
     scale: int = 80,
     systems_per_page: int | None = None,
+    strip: bool = False,
 ) -> Score:
-    """Engrave `path` (.musicxml / .xml / .mxl / .mei) on pages that map 1:1 to video pixels."""
-    tk = _engrave(path, width, height, scale, systems_per_page)
+    """Engrave `path` (.musicxml / .xml / .mxl / .mei) on pages that map 1:1 to video pixels.
+    With `strip`, the whole piece is one long system on a single page, as wide as it needs."""
+    tk = _engrave(path, width, height, scale, systems_per_page, strip)
     pages = [tk.renderToSVG(n) for n in range(1, tk.getPageCount() + 1)]
     pages[1:] = [_without_running_header(svg) for svg in pages[1:]]
 

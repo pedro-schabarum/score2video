@@ -17,6 +17,7 @@ revealed, and how recently, from the time at which the cursor reaches that colum
 from __future__ import annotations
 
 import copy
+import dataclasses
 import io
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from .frames import Timeline, _plain_unicode_glyphs
 from .layout import PageLayout, parse_page
 from .score import Score
+from .viewport import Viewport
 
 SVG = "{http://www.w3.org/2000/svg}"
 FONT_DIR = Path(__file__).parent / "fonts"
@@ -58,6 +60,8 @@ CROSSFADE = 0.6  # seconds between screens
 HOLD_GAP = 1.2  # a gap this long between the last note of a screen and the next one is a hold
 HOLD_CROSSFADE = 0.3  # seconds of the short crossfade used after a hold
 ZOOM = 0.05  # background zoom over the whole piece
+AHEAD = 0.3  # scrolling: notes still to come are shown at this opacity, then light up
+HEADER_FADE = 60  # scrolling: pixels over which the music fades out under the fixed clef
 FADE_IN, FADE_OUT = 1.5, 2.0
 
 
@@ -103,8 +107,33 @@ def split_svg(svg: str) -> tuple[str, str]:
     return out[0], out[1]
 
 
+def _header_svg(static_svg: str) -> tuple[str, str]:
+    """From the static layer: (brace, clef and key signature only; the same plus staff lines).
+    This is what stays at the left edge while the score scrolls."""
+    keep = {"clef", "keySig", "grpSym"}
+    out = []
+    for lines in (False, True):
+        root = ET.fromstring(static_svg)
+        for parent in list(root.iter()):
+            for child in list(parent):
+                classes = set(child.get("class", "").split())
+                tag = child.tag.replace(SVG, "")
+                if (
+                    tag == "g"
+                    and classes & STATIC_CLASSES
+                    and not classes & keep
+                    or not lines
+                    and tag == "path"
+                    and "staff" in parent.get("class", "").split()
+                ):
+                    parent.remove(child)
+        out.append(ET.tostring(root, encoding="unicode"))
+    return out[0], out[1]
+
+
 def _coverage(svg: str, size: tuple[int, int]) -> np.ndarray:
-    png = resvg_py.svg_to_bytes(svg_string=svg, width=size[0], height=size[1])
+    """Alpha of the SVG drawn at its own size, placed at the top left of a `size` canvas."""
+    png = resvg_py.svg_to_bytes(svg_string=svg)
     alpha = np.array(Image.open(io.BytesIO(bytes(png))).convert("RGBA").getchannel("A"))
     out = np.zeros((size[1], size[0]), np.uint8)  # resvg may round the size by a pixel
     h, w = min(alpha.shape[0], size[1]), min(alpha.shape[1], size[0])
@@ -137,7 +166,8 @@ class _Screen:
     key_t: np.ndarray  # ... against time
     taper: np.ndarray  # (h,) vertical falloff of the travelling light
     first_t: float
-    static_a: np.ndarray | None = None  # staves at their opacity, uint8
+    dy: int = 0  # rows the engraving was moved down to centre it
+    static_a: np.ndarray | None = None  # staves (and, scrolling, dim notes to come), uint8
     full_a: np.ndarray | None = None  # staves + all notes, uint8
     ice_img: np.ndarray | None = None  # solid ice-white band, uint8
 
@@ -214,6 +244,7 @@ def _build_screen(
         key_t=np.array(ts),
         taper=np.sin(np.linspace(0.0, np.pi, h)) ** 0.6,
         first_t=ts[0],
+        dy=dy,
     )
 
 
@@ -377,6 +408,7 @@ class CinematicRenderer:
         intro: float = 0.0,
         outro: float = 0.0,
         credits: tuple[str, ...] = (),
+        scroll: str | None = None,
     ) -> None:
         if reveal not in {"wipe", "pop"}:
             raise ValueError("reveal must be 'wipe' or 'pop'")
@@ -387,11 +419,29 @@ class CinematicRenderer:
         layouts = [parse_page(svg) for svg in score.pages]
         if any(len(layout.systems) != 1 for layout in layouts):
             raise ValueError("the cinematic style needs one staff system per screen")
+        if scroll and len(layouts) != 1:
+            raise ValueError(
+                "scrolling needs the score engraved as one strip (load_score strip=True)"
+            )
         self.timeline = Timeline(score, layouts)
+        band = (max(layouts[0].width, size[0]), size[1]) if scroll else size
         self.screens = [
-            _build_screen(i, svg, layouts[i], self.timeline, size, centre, glow)
+            _build_screen(i, svg, layouts[i], self.timeline, band, centre, glow)
             for i, svg in enumerate(score.pages)
         ]
+        self.viewport = None
+        self._header = None
+        if scroll:
+            s0 = self.screens[0]
+            self._header = self._build_header(score.pages[0], s0, band)
+            self.viewport = Viewport(
+                s0.key_t,
+                s0.key_x,
+                strip_width=band[0],
+                view_width=size[0],
+                mode=scroll,
+                lead=self._header.shape[1] if self._header is not None else 0,
+            )
         self._background = _prepare_background(background, size)
         self._text = _premultiplied(_text_layer(size, title, subtitle, author))
         self.to_audio = None  # optional: score time to audio time, so swaps follow the recording
@@ -406,6 +456,8 @@ class CinematicRenderer:
         )
         for sc in self.screens:
             sc.static_a = np.rint(sc.static * STAFF_OPACITY).astype(np.uint8)
+            if scroll:  # the reader should see what is coming: notes to come, dimmed
+                sc.static_a = np.maximum(sc.static_a, np.rint(sc.ink * AHEAD).astype(np.uint8))
             sc.full_a = np.maximum(sc.static_a, sc.ink)
             sc.ice_img = np.empty((sc.y1 - sc.y0, size[0], 3), np.uint8)
             sc.ice_img[:] = ICE.astype(np.uint8)
@@ -437,6 +489,8 @@ class CinematicRenderer:
     def _screen_on(self, bg: np.ndarray, index: int, t: float) -> np.ndarray:
         """The background with screen `index` drawn at score time `t`."""
         s = self.screens[index]
+        if self.viewport is not None:
+            s = self._window(s, t)
         width = self.size[0]
         pop = self.reveal == "pop"
         tc = s.t_pop if pop else s.t_cols
@@ -500,6 +554,69 @@ class CinematicRenderer:
         out = bg.copy()
         out[s.y0 : s.y1] = band
         return out
+
+    @staticmethod
+    def _build_header(svg: str, s: _Screen, band: tuple[int, int]) -> np.ndarray | None:
+        """Brace, clef and key signature with their staff lines, uint8 at staff opacity: what
+        stays at the left edge while the strip scrolls. None if the piece has none of them."""
+        signs_svg, header_svg = _header_svg(split_svg(svg)[0])
+        signs = _shift_rows(_coverage(signs_svg, band), s.dy)[s.y0 : s.y1]
+        cols = np.where(signs[:, : int(s.key_x[0])].max(axis=0) > 20)[0]
+        if not len(cols):
+            return None
+        width = int(cols[-1]) + 14
+        full = _shift_rows(_coverage(header_svg, band), s.dy)[s.y0 : s.y1, :width]
+        return np.rint(full * STAFF_OPACITY).astype(np.uint8)
+
+    def _window(self, s: _Screen, t: float) -> _Screen:
+        """The part of the strip that is on screen at score time `t`, as a screen of its own."""
+        w = self.size[0]
+        left = self.viewport.at(t)
+        cols = slice(left, left + w)
+        halos = []
+        for gx, garr, gt in s.halos:
+            if not 0 <= t - gt < self.settle:
+                continue
+            lo, hi = max(gx, left), min(gx + garr.shape[1], left + w)
+            if hi > lo:
+                halos.append((lo - left, garr[:, lo - gx : hi - gx], gt))
+        ink, static_a, full_a = s.ink[:, cols], s.static_a[:, cols], s.full_a[:, cols]
+        header = self._header
+        if header is not None and left > 0:
+            # the clef and key signature stay at the left edge; the music fades out just
+            # before reaching them. `mix` brings this in over the first pixels of scrolling.
+            hw = header.shape[1]
+            zone = min(hw + HEADER_FADE, w)
+            mix = min(left / HEADER_FADE, 1.0)
+            fade = np.clip((np.arange(zone) - hw) / HEADER_FADE, 0, 1) * mix + (1 - mix)
+            faded_halos = []  # the glow of notes that pass under the clef fades with them
+            for gx, g, gt in halos:
+                if gx < zone:
+                    factor = np.ones(g.shape[1], np.float32)
+                    n = min(zone - gx, g.shape[1])
+                    factor[:n] = fade[gx : gx + n]
+                    g = np.rint(g * factor[None, :]).astype(np.uint8)
+                faded_halos.append((gx, g, gt))
+            halos = faded_halos
+            ink, static_a, full_a = ink.copy(), static_a.copy(), full_a.copy()
+            for layer in (ink, static_a, full_a):
+                layer[:, :zone] = np.rint(layer[:, :zone] * fade).astype(np.uint8)
+                if layer is not ink:
+                    np.maximum(
+                        layer[:, :hw], np.rint(header * mix).astype(np.uint8), out=layer[:, :hw]
+                    )
+                    lines = header[:, -1:]  # staff lines only: they run on through the fade
+                    np.maximum(layer[:, hw:zone], lines, out=layer[:, hw:zone])
+        return dataclasses.replace(
+            s,
+            ink=ink,
+            halos=halos,
+            t_cols=s.t_cols[cols],
+            t_pop=s.t_pop[cols],
+            key_x=s.key_x - left,
+            static_a=static_a,
+            full_a=full_a,
+        )
 
     def _audio_at(self, score_time: float) -> float:
         return self.to_audio(score_time) if self.to_audio else score_time
