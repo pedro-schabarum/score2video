@@ -9,8 +9,10 @@ No machine learning, only signal processing:
 3. `suggest_anchors` keeps only the pairs that the interpolation of their neighbours cannot
    reproduce within a tolerance, so a steady passage needs two anchors and a ritardando many.
 
-Chroma/DTW alone is not used: it is too coarse to place a measure start within tens of
-milliseconds, and onsets are what the eye notices when a note lights up.
+When too few attacks can be heard for that (legato strings, a soft orchestral recording), the
+fallback `chroma_path` aligns pitch content instead: chroma of the audio against chroma of the
+score, by dynamic time warping. Chroma alone is too coarse (it is off by ~0.15 s), so the path
+is median-smoothed and then pulled onto the onsets that can be heard.
 """
 
 from __future__ import annotations
@@ -136,6 +138,7 @@ WINDOW = 0.35  # seconds around the predicted position where an onset may match
 SIGMA = 0.05
 HOLD_COST = 7.0  # a held note (fermata, breath): the next attack comes late, by any amount
 MAX_HOLD = 8.0  # seconds of extra waiting that a hold may add
+MIN_COVER = 0.5  # below this share of attacks matched, fall back to chroma alignment
 BEAM = 200  # candidate onsets kept per score attack; keeps long pieces linear in time
 
 
@@ -253,6 +256,135 @@ def _simplify(points: list[Match], tol: float) -> list[Match]:
     return left[:-1] + right
 
 
+# ------------------------------------------------------------------ chroma fallback
+
+CHROMA_HOP = 0.1  # seconds per DTW frame
+CHROMA_FFT = 8192  # long window: low notes need the frequency resolution
+DTW_STEPS = ((1, 1, 2), (1, 2, 3), (2, 1, 3), (1, 3, 4), (3, 1, 4))  # (score, audio, weight)
+SKIP_FRAME = 1.0  # cost of each audio frame left out before the first note or after the last
+SMOOTH = 9  # attacks in the median filter that removes the path's stray jumps
+REFINE_ROUNDS = ((0.35, 6.0), (0.2, 4.0), (0.12, 3.0))  # (onset search, correction span) s
+
+
+def _audio_chroma(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    hop = int(SR * CHROMA_HOP)
+    n_frames = max(1 + (len(y) - CHROMA_FFT) // hop, 1)
+    if len(y) < CHROMA_FFT:
+        y = np.pad(y, (0, CHROMA_FFT - len(y)))
+    frames = np.lib.stride_tricks.as_strided(
+        y, (n_frames, CHROMA_FFT), (y.strides[0] * hop, y.strides[0])
+    )
+    freqs = np.fft.rfftfreq(CHROMA_FFT, 1 / SR)
+    band = (freqs > 55) & (freqs < 2100)
+    pc = np.round(69 + 12 * np.log2(freqs[band] / 440)).astype(int) % 12
+    fold = np.zeros((int(band.sum()), 12), np.float32)
+    fold[np.arange(len(pc)), pc] = 1
+    window = np.hanning(CHROMA_FFT).astype(np.float32)
+    out = np.zeros((n_frames, 12), np.float32)
+    for a in range(0, n_frames, 512):  # in blocks, to keep memory small
+        mag = np.abs(np.fft.rfft(frames[a : a + 512] * window, axis=1))[:, band]
+        out[a : a + 512] = np.log1p(50 * mag**2 / CHROMA_FFT) @ fold
+    times = (np.arange(n_frames) * hop + CHROMA_FFT / 2) / SR
+    return times, out
+
+
+def _score_chroma(notes: list[tuple[float, float, int]], duration: float):
+    n_frames = int(duration / CHROMA_HOP) + 1
+    out = np.zeros((n_frames, 12), np.float32)
+    for start, length, pitch in notes:
+        a = int(start / CHROMA_HOP)
+        b = max(a + 1, int((start + length) / CHROMA_HOP))
+        for interval, weight in ((0, 1.0), (7, 0.35), (4, 0.15)):  # with the strong overtones
+            out[a:b, (pitch + interval) % 12] += weight
+    return np.arange(n_frames) * CHROMA_HOP, out
+
+
+def _unit(c: np.ndarray) -> np.ndarray:
+    n = np.linalg.norm(c, axis=1, keepdims=True)
+    return np.where(n > 1e-6, c / np.maximum(n, 1e-6), 0)
+
+
+def _dtw(cost: np.ndarray, free_start: int) -> list[tuple[int, int]]:
+    """DTW with steps that each advance the score, so a whole row is computed at once.
+
+    Local tempo may run from a third to three times the written one; the audio may begin with
+    `free_start` frames of silence and end with any amount (reverb)."""
+    n_s, n_a = cost.shape
+    inf = np.float32(1e9)
+    total = np.full((n_s, n_a), inf, np.float32)
+    back = np.zeros((n_s, n_a), np.int8)
+    # skipping audio costs about what a poor match would, or the cheapest path would skip music
+    total[0, :free_start] = cost[0, :free_start] + SKIP_FRAME * np.arange(free_start)
+    for i in range(1, n_s):
+        best = np.full(n_a, inf, np.float32)
+        arg = np.zeros(n_a, np.int8)
+        for k, (di, dj, w) in enumerate(DTW_STEPS):
+            if i - di < 0:
+                continue
+            prev = np.full(n_a, inf, np.float32)
+            prev[dj:] = total[i - di, : n_a - dj]
+            cand = prev + w * cost[i]
+            better = cand < best
+            best[better] = cand[better]
+            arg[better] = k
+        total[i], back[i] = best, arg
+    i, j = n_s - 1, int(np.argmin(total[-1] + SKIP_FRAME * np.arange(n_a)[::-1]))
+    path = [(i, j)]
+    while i > 0:
+        di, dj, _ = DTW_STEPS[back[i, j]]
+        i, j = i - di, j - dj
+        if j < 0:
+            break
+        path.append((i, j))
+    return path[::-1]
+
+
+def _running_median(x: np.ndarray, k: int) -> np.ndarray:
+    if len(x) < k:
+        return np.full_like(x, np.median(x)) if len(x) else x
+    pad = k // 2
+    padded = np.pad(x, pad, mode="edge")
+    return np.median(np.lib.stride_tricks.sliding_window_view(padded, k), axis=1)
+
+
+def chroma_path(score: Score, y: np.ndarray, onsets: Onsets, attacks: np.ndarray) -> np.ndarray:
+    """Audio time of every score attack (sorted score times), from pitch content and onsets."""
+    a_t, a_c = _audio_chroma(y)
+    s_t, s_c = _score_chroma(score.notes, score.duration)
+    cost = 1 - _unit(s_c) @ _unit(a_c).T
+    silent_s = np.linalg.norm(s_c, axis=1) < 1e-6
+    level = np.linalg.norm(a_c, axis=1)
+    silent_a = level < 1e-3 * max(float(level.max()), 1e-9)
+    cost[np.ix_(silent_s, silent_a)] = 0  # silence matches silence
+    path = _dtw(cost.astype(np.float32), free_start=int(5 / CHROMA_HOP))
+    ps = s_t[[i for i, _ in path]]
+    pa = a_t[[j for _, j in path]]
+    at = np.interp(attacks, ps, pa)
+    at = attacks + _running_median(at - attacks, SMOOTH)
+
+    times = onsets.times
+    for search, span in REFINE_ROUNDS:
+        hit_s, hit_r = [], []
+        for s, p in zip(attacks, at):
+            lo, hi = np.searchsorted(times, [p - search, p + search])
+            if hi > lo:
+                near = times[lo:hi]
+                hit_s.append(s)
+                hit_r.append(near[np.argmin(np.abs(near - p))] - p)
+        if not hit_s:
+            break
+        hs, hr = np.array(hit_s), np.array(hit_r)
+        overall = float(np.median(hr))  # the chroma path's own lag, where nothing is heard
+        corr = np.array(
+            [
+                np.median(hr[np.abs(hs - s) <= span]) if np.any(np.abs(hs - s) <= span) else overall
+                for s in attacks
+            ]
+        )
+        at = at + corr
+    return np.maximum.accumulate(at + np.arange(len(at)) * 1e-6)  # strictly increasing
+
+
 @dataclass
 class SyncResult:
     anchors: list[Anchor]
@@ -262,6 +394,7 @@ class SyncResult:
     median_offset: float  # audio minus written time, at the start of the piece (seconds)
     max_drift: float  # largest gap between the audio and the written tempo (seconds)
     rate_spread: tuple[float, float]  # slowest and fastest local tempo ratio
+    method: str = "onsets"  # "onsets", or "chroma" when too few attacks could be heard
 
 
 def suggest_anchors(
@@ -287,6 +420,16 @@ def suggest_anchors(
         ratio = duration / max(score.duration, 1e-9)
         rates = tuple(sorted({1.0, round(ratio, 3), 0.8, 1.25}))
     path = match(score_t, onsets, rates=rates)
+    method = "onsets"
+    audible = len(y) >= 0.3 * SR * score.duration and float(np.abs(y).max()) > 1e-4
+    if len(path) < MIN_COVER * len(score_t) and score.notes and audible:
+        method = "chroma"
+        audio_at = chroma_path(score, y, onsets, score_t)
+        path = [Match(float(s), float(a), k) for k, (s, a) in enumerate(zip(score_t, audio_at))]
+        near = [np.min(np.abs(onsets.times - a)) for a in audio_at] if len(onsets.times) else []
+        matched = int(sum(d < 0.08 for d in near))
+    else:
+        matched = len(path)
     if len(path) < 2:
         raise ValueError("could not match the audio to the score (too few onsets found)")
 
@@ -299,12 +442,13 @@ def suggest_anchors(
     early = path[: max(len(path) // 5, 2)]
     return SyncResult(
         anchors=anchors,
-        matched=len(path),
+        matched=matched,
         total=len(labelled),
         onsets=len(onsets.times),
         median_offset=float(np.median([p.audio_t - p.score_t for p in early])),
         max_drift=float(drift.max()),
         rate_spread=(float(np.percentile(local, 5)), float(np.percentile(local, 95))),
+        method=method,
     )
 
 

@@ -52,6 +52,25 @@ TECHNICAL = (
 )
 
 
+OTTAVA_FLOOR = 72  # 8va only where every note of the measure is C5 or higher...
+OTTAVA_PEAK = 86  # ...and something reaches D6 (three ledger lines): then it reads cleanly
+
+
+def _ottava_flags(measures: list[list[Event]], allowed: list[bool]) -> list[bool]:
+    flags = []
+    for events, ok in zip(measures, allowed):
+        ps = [n.pitch for ev in events for n in (*ev.notes, *ev.graces)]
+        flags.append(ok and bool(ps) and min(ps) >= OTTAVA_FLOOR and max(ps) >= OTTAVA_PEAK)
+    return flags
+
+
+def _octave_shift(meas: ET.Element, kind: str, staff: int | None) -> None:
+    d = _sub(meas, "direction", placement="above")
+    _sub(_sub(d, "direction-type"), "octave-shift", type=kind, size=8, number=1)
+    if staff:
+        _sub(d, "staff", staff)
+
+
 def tempo_words(words: list[str]) -> list[str]:
     return [w for w in words if not any(t in w.lower() for t in TECHNICAL)]
 
@@ -226,6 +245,14 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
     mel = _sub(root, "part", id="P1")
     pno = _sub(root, "part", id="P2")
     clef = None
+    mel_8va = _ottava_flags(
+        [rm.melody for rm in red.measures], [rm.melody_clef == "G" for rm in red.measures]
+    )
+    top_8va = _ottava_flags(
+        [[ev for v in rm.staves[0] for ev in v] for rm in red.measures],
+        [True] * len(red.measures),
+    )
+    last = len(red.measures) - 1
     for i, (m, rm) in enumerate(zip(fs.measures, red.measures)):
         first = i == 0
         changed_time = first or m.time != fs.measures[i - 1].time
@@ -256,12 +283,18 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
         if rm.label:
             d = _sub(mm, "direction", placement="above")
             _sub(_sub(d, "direction-type"), "words", rm.label, font_style="italic")
+        if mel_8va[i] and (first or not mel_8va[i - 1]):
+            _octave_shift(mm, "down", None)
         _write_voice(mm, rm.melody, m.length, 1, None, None, _Accidentals(m.key), fermatas, False)
+        if mel_8va[i] and (i == last or not mel_8va[i + 1]):
+            _octave_shift(mm, "stop", None)
 
         # piano part
         pm = _sub(pno, "measure", number=m.number)
         if changed_time or changed_key:
             _attributes(pm, m.key, m.time, [(1, ("G", 2)), (2, ("F", 4))], staves=2)
+        if top_8va[i] and (first or not top_8va[i - 1]):
+            _octave_shift(pm, "down", 1)
         for k, voices in enumerate(rm.staves):
             acc = _Accidentals(m.key)
             voices = [v for v in voices if any(ev.notes for ev in v)]
@@ -274,6 +307,8 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
                 _write_voice(
                     pm, events, m.length, 1 + 4 * k + v, k + 1, stem, acc, fermatas, v == 1
                 )
+            if k == 0 and top_8va[i] and (i == last or not top_8va[i + 1]):
+                _octave_shift(pm, "stop", 1)
     ET.indent(root)
     xml = ET.tostring(root, encoding="unicode")
     Path(path).write_text(
@@ -290,12 +325,27 @@ def _dur(value: Fraction) -> ET.Element:
     return el
 
 
+def write_mei(musicxml: str | Path, mei: str | Path) -> None:
+    """Convert to MEI and mark the score so Verovio hides staves that are empty in a system.
+
+    Render it with Verovio's `condense: encoded` (score2video does): the melody staff disappears
+    where nobody has the tune, and the piano where only the melody plays.
+    """
+    import verovio
+
+    tk = verovio.toolkit()
+    if not tk.loadFile(str(musicxml)):
+        raise ValueError(f"Verovio could not read {musicxml}")
+    text = re.sub(r"<scoreDef\b", '<scoreDef optimize="true"', tk.getMEI(), count=1)
+    Path(mei).write_text(text, encoding="utf-8")
+
+
 # resvg does not carry text-anchor from a nested tspan, so titles would start at the centre
 _CENTRED = re.compile(r'(<text[^>]*?)(>\s*<tspan[^>]*text-anchor="middle")')
 
 
 def write_pdf(musicxml: str | Path, pdf: str | Path, dpi: int = 150) -> int:
-    """Engrave a MusicXML file on A4 pages with Verovio and save them as a PDF for review.
+    """Engrave a MusicXML or MEI file on A4 pages with Verovio and save them as a PDF for review.
 
     Every measure is numbered so a review can point at bars. Returns the number of pages.
     """
@@ -317,6 +367,9 @@ def write_pdf(musicxml: str | Path, pdf: str | Path, dpi: int = 150) -> int:
             "mnumInterval": 1,
             "footer": "none",
             "header": "none",
+            "condense": "encoded",
+            "condenseFirstPage": True,
+            "systemDivider": "none",
         }
     )
     if not tk.loadFile(str(musicxml)):

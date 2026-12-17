@@ -86,7 +86,12 @@ def _sync(args: argparse.Namespace) -> int:
     out = Path(args.output or Path(args.score).with_suffix(".anchors.json"))
     out.write_text(json.dumps(anchors_to_json(result.anchors), indent=2) + "\n")
     print(
-        f"matched {result.matched} of {result.total} score attacks to {result.onsets} audio onsets",
+        f"matched {result.matched} of {result.total} score attacks to {result.onsets} audio onsets"
+        + (
+            " (few attacks heard: aligned by pitch content, then onsets)"
+            if result.method == "chroma"
+            else ""
+        ),
         file=sys.stderr,
     )
     lo, hi = result.rate_spread
@@ -96,7 +101,7 @@ def _sync(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     missed = result.total - result.matched
-    if missed > 0.25 * result.total:
+    if result.method == "onsets" and missed > 0.25 * result.total:
         print(
             f"warning: {missed} attacks unmatched; check the result with --preview before trusting it",
             file=sys.stderr,
@@ -109,15 +114,17 @@ def _reduce(args: argparse.Namespace) -> int:
     from .melody import NONE
     from .orchestra import load_full_score
     from .reduce import reduce_score
-    from .reduce_xml import write_musicxml, write_pdf
+    from .reduce_xml import write_mei, write_musicxml, write_pdf
 
     fs = load_full_score(args.score)
     red = reduce_score(fs)
     out = Path(args.output or Path(args.score).with_suffix(".reduction.musicxml"))
     write_musicxml(red, out, title=args.title)
-    print(f"wrote {out}")
+    mei = out.with_suffix(".mei")
+    write_mei(out, mei)
+    print(f"wrote {out} (for MuseScore) and {mei} (for render: hides empty staves)")
     if args.pdf:
-        pages = write_pdf(out, args.pdf)
+        pages = write_pdf(mei, args.pdf)
         print(f"wrote {args.pdf} ({pages} pages)")
 
     names = {p.id: p.name for p in fs.parts}

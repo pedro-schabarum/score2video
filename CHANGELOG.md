@@ -12,6 +12,13 @@
   - The piano part keeps real lines: each line stays on one staff while its register allows,
     lines in the same rhythm become chords, at most two voices per staff, melody doublings and
     percussion left out, chords without seconds and with at most three notes.
+  - `8va` on the upper staves where a whole measure sits high enough to read cleanly with it.
+  - Also writes an MEI copy marked so that empty staves are hidden in a system (the melody staff
+    where nobody has the tune, the piano under a solo); `render` hides them (Verovio
+    `condense: encoded`; other scores are unaffected).
+- `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
+  soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
+  then pulled onto the onsets that are heard.
 
 ## 0.3.0 (2026-12-17)
 

@@ -115,3 +115,28 @@ def test_beam_keeps_only_the_cheapest_candidates():
     kept = _prune(cands)
     assert len(kept) == BEAM
     assert min(kept) == BEAM * 2  # the cheapest are the highest j here
+
+
+def test_chroma_fallback_follows_legato_tones():
+    """Soft sine tones with no clear attacks, played 1.3x slower than written after 0.5 s of
+    silence: the chroma path still places the notes, to the ~0.1 s that chroma allows."""
+    from types import SimpleNamespace
+
+    from score2video.autosync import SR, Onsets, chroma_path
+
+    pitches = [60, 64, 67, 72, 65, 69, 62, 67, 60, 64, 71, 67]
+    score = SimpleNamespace(
+        notes=[(float(k), 1.0, p) for k, p in enumerate(pitches)], duration=float(len(pitches))
+    )
+    stretch, lead = 1.3, 0.5
+    y = np.zeros(int(SR * (lead + stretch * len(pitches) + 1)), np.float32)
+    for k, p in enumerate(pitches):
+        a, n = int(SR * (lead + stretch * k)), int(SR * stretch)
+        t = np.arange(n) / SR
+        env = np.minimum(1, np.minimum(t / 0.15, (n / SR - t) / 0.15))  # slow fade in and out
+        y[a : a + n] += 0.3 * env * np.sin(2 * np.pi * 440 * 2 ** ((p - 69) / 12) * t)
+    attacks = np.arange(len(pitches), dtype=float)
+    got = chroma_path(score, y, Onsets(np.zeros(0), np.zeros(0)), attacks)
+    want = lead + stretch * attacks
+    err = np.abs(got - want)
+    assert np.median(err) < 0.15 and err.max() < 0.35

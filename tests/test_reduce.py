@@ -99,3 +99,28 @@ def test_musicxml_measures_add_up(tmp_path):
             assert set(per_voice.values()) == {4 * 24}, (part.get("id"), meas.get("number"))
     ties = root.findall(".//tied")
     assert {t.get("type") for t in ties} == {"start", "stop"}
+
+
+def test_ottava_only_where_it_reads_cleanly(tmp_path):
+    high = [_n("P2", 0, b, 1, p) for b, p in zip(range(4), (86, 88, 91, 86))]  # D6..G6
+    low = [_n("P2", 1, b, 1, p) for b, p in zip(range(4), (86, 88, 60, 86))]  # with a C4
+    fs = _score([_n("P1", m, 0, 4, 60) for m in range(2)] + high + low, measures=2)
+    out = tmp_path / "r.musicxml"
+    write_musicxml(reduce_score(fs, _melody(fs)), out)
+    shifts = [
+        (m.get("number"), o.get("type"))
+        for m in ET.parse(out).getroot().findall("part")[1].findall("measure")
+        for o in m.iter("octave-shift")
+    ]
+    assert shifts == [("1", "down"), ("1", "stop")]
+
+
+def test_mei_marks_staves_that_may_hide(tmp_path):
+    from score2video.reduce_xml import write_mei
+
+    notes = [_n("P1", 0, b, 1, 72 + b) for b in range(4)] + [_n("P4", 0, 0, 4, 48)]
+    fs = _score(notes)
+    xml, mei = tmp_path / "r.musicxml", tmp_path / "r.mei"
+    write_musicxml(reduce_score(fs, _melody(fs)), xml)
+    write_mei(xml, mei)
+    assert 'optimize="true"' in mei.read_text()

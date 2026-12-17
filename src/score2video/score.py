@@ -29,6 +29,7 @@ class Score:
     events: list[Event]
     measure_ids: list[str] = field(default_factory=list)  # playback order, 1 entry per measure
     duration: float = 0.0  # seconds
+    notes: list[tuple[float, float, int]] = field(default_factory=list)  # (start s, length s, MIDI)
 
 
 def _engrave(
@@ -56,6 +57,11 @@ def _engrave(
         "pageMarginRight": 80,
         "pageMarginTop": 80,
         "pageMarginBottom": 80,
+        # staves marked as optional in the file (reductions from `score2video reduce`) are
+        # hidden where they are empty; other scores are not affected
+        "condense": "encoded",
+        "condenseFirstPage": True,
+        "systemDivider": "none",
     }
     if strip:  # the whole piece on one long system, for the scrolling layouts
         options["breaks"] = "none"
@@ -105,7 +111,16 @@ def load_score(
         if on or measure_id:
             events.append(Event(t=t, on=on, measure_id=measure_id))
 
-    return Score(pages=pages, events=events, measure_ids=measure_ids, duration=duration)
+    notes = []
+    for ev in events:
+        for el in ev.on:
+            midi = tk.getMIDIValuesForElement(el)
+            if midi and midi.get("pitch"):
+                notes.append((ev.t, midi.get("duration", 0) / 1000.0, int(midi["pitch"])))
+
+    return Score(
+        pages=pages, events=events, measure_ids=measure_ids, duration=duration, notes=notes
+    )
 
 
 def page_durations(
