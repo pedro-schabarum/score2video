@@ -59,8 +59,22 @@ def test_background_art_is_used_and_darkened():
 
 def test_cli_cinematic_preview(tmp_path):
     out = tmp_path / "p.png"
-    code = main(["render", str(EXAMPLE), "--style", "cinematic", "--size", "960x540",
-                 "--preview", "6", "--title", "Scale", "-o", str(out)])
+    code = main(
+        [
+            "render",
+            str(EXAMPLE),
+            "--style",
+            "cinematic",
+            "--size",
+            "960x540",
+            "--preview",
+            "6",
+            "--title",
+            "Scale",
+            "-o",
+            str(out),
+        ]
+    )
     assert code == 0 and out.stat().st_size > 5000
 
 

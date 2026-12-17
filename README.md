@@ -67,6 +67,25 @@ Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 
 
 ## Synchronising with a real recording
 
+### Automatic synchronisation
+
+Instead of measuring anchors by hand, let the tool find them. It detects the note attacks in the
+recording (spectral flux, no machine learning) and matches them to the attacks of the score,
+allowing the tempo to drift smoothly, so a ritardando or a fermata is followed:
+
+```bash
+score2video sync score.musicxml recording.mp3 -o anchors.json      # write and inspect the anchors
+score2video render score.musicxml recording.mp3 --auto-sync        # or find them while rendering
+```
+
+`sync` prints how many attacks were matched, the lead-in, and the largest drift from the written
+tempo; it warns when too many attacks are left unmatched. Only anchors that the others cannot
+reproduce within `--tolerance` (30 ms) are kept. On *Flammen* (MuseScore audio, with a *morendo* and
+a fermata) it lands within 24 ms of anchors measured by hand. It has been tried on synthesised
+audio only: recordings of a human performance, with noise and pedal, are the next thing to test, so
+always check a few frames with `--preview` before rendering.
+
+
 By default the cursor follows the tempo written in the score. A human performance drifts, so there
 are three levels of control:
 
@@ -131,7 +150,9 @@ Known limits:
   lengthens no fermata. A DAW or MuseScore export that slows down there needs anchors.
 - Repeats follow Verovio's playback order; if your recording does not play them, use anchors.
 - Pages are fixed-size: very dense scores need a smaller `--scale`.
-- Sync is manual (anchors). See [docs/ROADMAP.md](docs/ROADMAP.md) for planned automation and the
+- Automatic sync is tested on synthesised audio only; a recording with a lot of noise, or notes
+  played far from the written rhythm, can leave attacks unmatched. Anchors by hand still work. See
+  [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next and the
   job-queue service.
 
 ## Development

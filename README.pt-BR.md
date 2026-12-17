@@ -39,6 +39,24 @@ Ajustes do estilo:
 
 ## Sincronia com uma gravação real
 
+### Sincronia automática
+
+Em vez de medir os anchors na mão, a ferramenta os encontra: detecta os ataques das notas na gravação
+(fluxo espectral, sem aprendizado de máquina) e os casa com os ataques da partitura, deixando o
+andamento variar de forma suave, então ritardando e fermatas são acompanhados:
+
+```bash
+score2video sync partitura.musicxml gravacao.mp3 -o anchors.json    # gera e permite conferir
+score2video render partitura.musicxml gravacao.mp3 --auto-sync      # ou acha os anchors ao renderizar
+```
+
+O `sync` mostra quantos ataques casaram, a entrada e o maior desvio do andamento escrito, e avisa se
+muitos ficaram sem par. Só ficam os anchors que os demais não reproduzem dentro de `--tolerance`
+(30 ms). No *Flammen* (áudio do MuseScore, com *morendo* e fermata) o resultado ficou a até 24 ms dos
+anchors medidos na mão. Só foi testado com áudio sintetizado; gravações de execução humana ainda
+precisam ser testadas, então confira alguns quadros com `--preview` antes de renderizar tudo.
+
+
 | Situação | Opção |
 |---|---|
 | O áudio começa com silêncio | `--offset 1.2` |

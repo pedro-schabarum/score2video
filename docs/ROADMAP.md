@@ -29,6 +29,10 @@ The point of this phase is the backend plumbing around the existing core, not ne
 
 ## Phase 3: assisted synchronisation (classical signal processing, no ML)
 
+**Done (v0.2):** `score2video sync` and `render --auto-sync` (onsets by spectral flux, Viterbi with
+smooth tempo, anchors simplified by Douglas-Peucker). Still open: test on recordings of human
+performances, tune the detector for pedal and noise, and the items below.
+
 - Suggest anchors automatically by matching each score attack to a detected audio onset, with the
   tempo allowed to change only smoothly (dynamic programming over the sequence of attacks), and the
   final chord anchored on the strongest onset before the sound decays. Output an `anchors.json` the

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from PIL import Image
 
 from . import __version__
 from .autolayout import choose_layout
+from .autosync import anchors_to_json, suggest_anchors
 from .cinematic import CinematicRenderer
 from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
@@ -31,6 +33,31 @@ def _info(args: argparse.Namespace) -> int:
     print(f"pages:    {len(score.pages)}")
     print(f"measures: {len(score.measure_ids)}")
     print(f"duration: {score.duration:.2f} s (at the tempo written in the score)")
+    return 0
+
+
+def _sync(args: argparse.Namespace) -> int:
+    score = load_score(args.score)
+    result = suggest_anchors(score, args.audio, tolerance=args.tolerance)
+    out = Path(args.output or Path(args.score).with_suffix(".anchors.json"))
+    out.write_text(json.dumps(anchors_to_json(result.anchors), indent=2) + "\n")
+    print(
+        f"matched {result.matched} of {result.total} score attacks to {result.onsets} audio onsets",
+        file=sys.stderr,
+    )
+    lo, hi = result.rate_spread
+    print(
+        f"lead-in {result.median_offset:.2f} s; largest drift from the written tempo "
+        f"{result.max_drift:.2f} s; local tempo {lo:.2f}x to {hi:.2f}x",
+        file=sys.stderr,
+    )
+    missed = result.total - result.matched
+    if missed > 0.25 * result.total:
+        print(
+            f"warning: {missed} attacks unmatched; check the result with --preview before trusting it",
+            file=sys.stderr,
+        )
+    print(f"wrote {out} ({len(result.anchors)} anchors)")
     return 0
 
 
@@ -92,7 +119,20 @@ def _render(args: argparse.Namespace) -> int:
     else:
         audio_duration = None
 
-    anchors = load_anchors(args.anchors) if args.anchors else None
+    if args.anchors:
+        anchors = load_anchors(args.anchors)
+    elif args.auto_sync:
+        if not args.audio:
+            raise ValueError("--auto-sync needs an audio file")
+        result = suggest_anchors(score, args.audio, audio_duration=audio_duration)
+        anchors = result.anchors
+        print(
+            f"auto-sync: {result.matched}/{result.total} attacks matched, "
+            f"{len(anchors)} anchors, largest drift {result.max_drift:.2f} s",
+            file=sys.stderr,
+        )
+    else:
+        anchors = None
     warp = build_warp(
         score, audio_duration=audio_duration, offset=args.offset, fit=args.fit, anchors=anchors
     )
@@ -132,6 +172,18 @@ def main(argv: list[str] | None = None) -> int:
     info = sub.add_parser("info", help="print measures and duration of a score")
     info.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")
     info.set_defaults(run=_info)
+
+    sync_cmd = sub.add_parser("sync", help="suggest anchors by matching the score to the audio")
+    sync_cmd.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")
+    sync_cmd.add_argument("audio", help="audio file (mp3, wav, ...)")
+    sync_cmd.add_argument("-o", "--output", help="anchors file (default: <score>.anchors.json)")
+    sync_cmd.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.03,
+        help="seconds of error accepted when dropping redundant anchors (0.03)",
+    )
+    sync_cmd.set_defaults(run=_sync)
 
     render = sub.add_parser("render", help="render an animated-score video")
     render.add_argument("score", help="MusicXML (.musicxml, .xml, .mxl) or MEI file")
@@ -182,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
     sync.add_argument("--offset", type=float, default=0.0, help="seconds of lead-in in the audio")
     sync.add_argument("--fit", action="store_true", help="stretch the score to fit the audio")
     sync.add_argument("--anchors", help="JSON file: measures pinned to audio times (rit., rubato)")
+    sync.add_argument(
+        "--auto-sync",
+        action="store_true",
+        help="find the anchors from the audio itself (see also the `sync` command)",
+    )
     render.add_argument("--tail", type=float, default=1.0, help="seconds after the end (silent)")
     render.add_argument(
         "--preview", type=float, metavar="SECONDS", help="write one PNG frame at this audio time"
