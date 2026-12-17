@@ -55,6 +55,16 @@ Em vez de telas que trocam, a peça inteira pode virar uma linha só:
 
 Nos dois, a clave e a armadura ficam fixas na borda esquerda e a música se apaga logo antes delas. No estilo cinematográfico cada nota surge esmaecida um pouco antes de soar e acende no ataque: `--ahead SEGUNDOS` define quanto antes (padrão 2 na rolagem e 0 nas páginas; `0` faz a nota surgir só quando soa, um valor grande mostra a linha inteira). `--auto-layout` e `--systems-per-page` não se aplicam.
 
+### Vídeo vertical (Reels, Shorts, TikTok)
+
+```bash
+score2video render partitura.musicxml gravacao.mp3 --style cinematic --layout stack \
+    --size 1080x1920 --intro 2 --from 0:20 --to 0:50
+```
+
+- `--layout stack` (cinematográfico): sistemas um embaixo do outro, o que está tocando logo abaixo do título e os próximos embaixo; a pilha sobe quando a música passa para o sistema seguinte (no mesmo tempo da troca de página, então espera notas longas) e o sistema que ficou para trás se apaga.
+- `--from` / `--to` usam só um trecho da gravação (`70`, `1:10` ou `1:10.5`); a música entra e sai com fade no corte, e `--intro` / `--outro` continuam adicionando os cartões.
+- Em vídeo vertical o `--scale` padrão segue a largura e é um pouco menor, para caberem uns três compassos por sistema; títulos que não cabem encolhem.
 ## Sincronia com uma gravação real
 
 ### Sincronia automática

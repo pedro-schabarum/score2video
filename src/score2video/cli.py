@@ -159,12 +159,20 @@ def _render(args: argparse.Namespace) -> int:
     if args.scale is None:  # sizes chosen for 1080p; the smaller side sets the proportion, so a
         # vertical 1080x1920 video gets the same notation size as a horizontal 1920x1080 one
         args.scale = max(round((110 if cinematic else 80) * min(width, height) / 1080), 20)
+        if height > width:  # vertical: a little smaller, so a system holds about three measures
+            args.scale = round(args.scale * 0.86)
     if (args.intro or args.outro or args.credit) and not cinematic:
         raise ValueError("--intro, --outro and --credit need --style cinematic")
     if args.credit and not args.outro:
         raise ValueError("--credit lines go on the closing card: add --outro SECONDS")
     scroll = None if args.layout == "pages" else args.layout
-    if scroll and args.auto_layout:
+    if scroll == "stack" and not cinematic:
+        raise ValueError(
+            "--layout stack needs --style cinematic (the plain style stacks systems with "
+            "--systems-per-page)"
+        )
+    strip = scroll in ("scroll", "slide")
+    if strip and args.auto_layout:
         raise ValueError(
             "--auto-layout chooses page sizes; it does not apply to --layout scroll/slide"
         )
@@ -193,7 +201,7 @@ def _render(args: argparse.Namespace) -> int:
         height=height,
         scale=args.scale,
         systems_per_page=args.systems_per_page,
-        strip=bool(scroll),
+        strip=strip,
     )
     opts = {
         "size": args.size,
@@ -346,10 +354,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     render.add_argument(
         "--layout",
-        choices=("pages", "scroll", "slide"),
+        choices=("pages", "scroll", "slide", "stack"),
         default="pages",
         help="pages: screens that swap (default); scroll: one long line that runs under a fixed "
-        "reading point; slide: the line stands still and slides on near the right edge",
+        "reading point; slide: the line stands still and slides on near the right edge; stack: "
+        "systems one under the other, moving up as the music goes on (cinematic; for vertical "
+        "video)",
     )
     auto = render.add_argument_group("automatic layout")
     auto.add_argument(

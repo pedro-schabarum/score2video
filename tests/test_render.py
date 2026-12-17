@@ -126,4 +126,4 @@ def test_default_scale_follows_the_smaller_side_for_vertical_video(monkeypatch, 
     monkeypatch.setattr(cli, "load_score", spy)
     args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "540x960"]
     assert cli.main([*args, "--preview", "1", "-o", str(tmp_path / "v.png")]) == 0
-    assert seen["scale"] == 55  # as for 960x540
+    assert seen["scale"] == 47  # as for 960x540 (55), a little smaller to fit 3 measures

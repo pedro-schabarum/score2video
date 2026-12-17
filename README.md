@@ -88,6 +88,20 @@ makes notes appear only as they sound, a large value shows the whole line).
 Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 24`, `--scale 70`
 (notation size), `--crf 18` (quality). Run `score2video render --help` for all of them.
 
+### Vertical video (Reels, Shorts, TikTok)
+
+```bash
+score2video render score.musicxml recording.mp3 --style cinematic --layout stack \
+    --size 1080x1920 --intro 2 --from 0:20 --to 0:50
+```
+
+- `--layout stack` (cinematic): systems one under the other, the one being played just under the
+  title and the next ones below; the stack moves up as the music goes on to the next system (timed
+  like a page swap, so it waits for held notes) and the system left behind fades out.
+- `--from` / `--to` keep only an excerpt of the recording (`70`, `1:10` or `1:10.5`); the music
+  fades in and out at the cut, and `--intro` / `--outro` still add the cards.
+- In a vertical frame the default `--scale` follows the width and is a little smaller, so a
+  system holds about three measures; titles that would not fit shrink.
 ## Synchronising with a real recording
 
 ### Automatic synchronisation

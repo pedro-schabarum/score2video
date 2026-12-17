@@ -109,3 +109,42 @@ def test_ahead_shows_coming_notes_dimmed_and_only_a_little_ahead(strip):
     assert extra_ink(1.0) > 30  # within the look-ahead: drawn, dimmed
     assert extra_ink(1.0) < 120  # ... but well below a note that has sounded
     assert extra_ink(4.0) < 3  # beyond it: not drawn yet
+
+
+@pytest.fixture(scope="module")
+def stacked():
+    score = load_score(EXAMPLE, width=540, height=960, scale=50, systems_per_page=1)
+    return CinematicRenderer(score, size=(540, 960), scroll="stack", glow=0)
+
+
+def test_stack_needs_several_systems_and_draws_them_one_under_another(stacked):
+    assert len(stacked.screens) >= 3
+    tops = stacked._tops
+    assert (np.diff(tops) > 0).all()  # each system starts below the one before
+    t = float(stacked.screens[0].key_t[1])
+    im = np.asarray(stacked.frame(t, audio_time=t).convert("L"), np.float32)
+    h = 960
+    rows_with_ink = (im[int(0.2 * h) : int(0.84 * h)] > 90).any(axis=1)
+    # staves of more than one system are on screen at once
+    runs = np.flatnonzero(np.diff(np.r_[0, rows_with_ink.astype(int), 0]))
+    assert len(runs) // 2 >= 2
+
+
+def test_stack_moves_up_when_the_music_reaches_the_next_system(stacked):
+    first_of_second = float(stacked.screens[1].first_t)
+    before = stacked._which_screens(first_of_second - 1.0, first_of_second - 1.0)
+    after = stacked._which_screens(first_of_second + 1.0, first_of_second + 1.0)
+    assert before[0] == 0 and after[0] == 1
+
+
+def test_stack_needs_the_cinematic_style():
+    assert main(["render", str(EXAMPLE), "--layout", "stack", "--preview", "1"]) == 1
+
+
+def test_cli_vertical_stack_preview(tmp_path):
+    out = tmp_path / "v.png"
+    args = ["render", str(EXAMPLE), "--style", "cinematic", "--layout", "stack"]
+    assert main([*args, "--size", "360x640", "--preview", "2", "-o", str(out)]) == 0
+    from PIL import Image
+
+    assert Image.open(out).size == (360, 640)

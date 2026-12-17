@@ -259,3 +259,12 @@ def test_clock_times_and_excerpt_clock():
     assert clock.at(40) == (pytest.approx(3.0), pytest.approx(2.0))  # 7 s into the recording
     assert clock.at(90)[0] == pytest.approx(4.0)  # closing card: held at the end of the excerpt
     assert clock.to_audio(2.0) == pytest.approx(0.0)
+
+
+def test_long_titles_shrink_to_fit_the_frame():
+    from score2video.cinematic import _text_layer
+
+    size = (540, 960)
+    _, _, alpha = _text_layer(size, "A Very Long Title For A Narrow Frame", "", "", k=0.0)
+    cols = np.where(alpha[..., 0].max(axis=0) > 0.05)[0]
+    assert cols[0] > 0.04 * size[0] and cols[-1] < 0.96 * size[0]

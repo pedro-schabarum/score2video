@@ -7,6 +7,11 @@
   right edge). The clef and key signature stay at the left edge. Both styles.
 - `--ahead SECONDS` (cinematic): each note fades in, dimmed, that long before it sounds, then
   lights up on its attack. Default 2 when scrolling, 0 with pages.
+- Vertical video: `--layout stack` (cinematic; systems one under the other, moving up as the music
+  goes on), `--from`/`--to` excerpts with the music faded at the cut, default `--scale` that
+  follows the smaller side (a little smaller in a vertical frame), titles that shrink to fit.
+- Fixed: the glow of notes at the top or bottom of a system was cut straight at the edge of its
+  band (visible with `--glow 2`). Verovio layout warnings are no longer printed.
 
 ## 0.2.0 (2026-12-17)
 

@@ -63,6 +63,9 @@ ZOOM = 0.05  # background zoom over the whole piece
 AHEAD = 0.3  # --ahead: opacity of a note that is about to sound, before it lights up
 AHEAD_FADE = 0.5  # --ahead: seconds a coming note takes to fade in to that opacity
 HEADER_FADE = 60  # scrolling: pixels over which the music fades out under the fixed clef
+STACK_GAP = 0.035  # stack: space between systems, as a fraction of the frame height
+STACK_FADE = ((0.13, 0.20), (0.84, 0.92))  # stack: the played system starts at 0.20 of the
+# height (under the title); systems fade out between 0.84 and 0.92 (above the author)
 FADE_IN, FADE_OUT = 1.5, 2.0
 
 
@@ -314,6 +317,11 @@ def _text_layer(
         return a + (b - a) * k
 
     def draw_centered(text, font, y, alpha, spacing=0.0):
+        room = 0.88 * w  # a long title (or a narrow, vertical frame) gets smaller type
+        natural = sum(font.getlength(c) + spacing for c in text) - spacing
+        if natural > room:
+            font = font.font_variant(size=max(round(font.size * room / natural), 1))
+            spacing *= room / natural
         for target, fill in ((shadow, (0, 0, 0, 200)), (layer, (*map(int, ICE), alpha))):
             d = ImageDraw.Draw(target)
             widths = [font.getlength(c) + spacing for c in text]
@@ -424,6 +432,9 @@ class CinematicRenderer:
         layouts = [parse_page(svg) for svg in score.pages]
         if any(len(layout.systems) != 1 for layout in layouts):
             raise ValueError("the cinematic style needs one staff system per screen")
+        self.stack = scroll == "stack"
+        if self.stack:
+            scroll = None  # systems keep their own bands; they are only drawn stacked
         if scroll and len(layouts) != 1:
             raise ValueError(
                 "scrolling needs the score engraved as one strip (load_score strip=True)"
@@ -465,6 +476,8 @@ class CinematicRenderer:
             sc.ice_img = np.empty((sc.y1 - sc.y0, size[0], 3), np.uint8)
             sc.ice_img[:] = ICE.astype(np.uint8)
         self.ahead = max(ahead, 0.0)
+        if self.stack:
+            self._setup_stack()
         self._bg_np = np.array(self._background)
         rng = np.random.default_rng(3)
         self._grain = []  # (add, subtract) pairs of uint8 noise, applied with saturation
@@ -495,13 +508,20 @@ class CinematicRenderer:
         s = self.screens[index]
         if self.viewport is not None:
             s = self._window(s, t)
+        out = bg.copy()
+        out[s.y0 : s.y1] = self._band(bg[s.y0 : s.y1], s, t)
+        return out
+
+    def _band(self, bg_rows: np.ndarray, s: _Screen, t: float, light: float = 1.0) -> np.ndarray:
+        """The rows of screen `s` drawn over `bg_rows` (its band of the background) at score
+        time `t`. `light` scales the travelling light (0 for a system the music is not on)."""
         width = self.size[0]
         pop = self.reveal == "pop"
         tc = s.t_pop if pop else s.t_cols
         edge = float(np.interp(t, s.key_t, s.key_x)) + WIPE_AHEAD
         settled = int(np.searchsorted(tc, t - self.settle, side="right"))
         shown = int(np.searchsorted(tc, t, side="right"))
-        if not pop:
+        if not pop and t >= s.key_t[0]:  # the wipe runs only once the music is on this system
             shown = max(shown, min(int(edge) + 1, width))
         settled = min(settled, shown)
 
@@ -516,7 +536,7 @@ class CinematicRenderer:
                 np.maximum(alpha[:, shown:soon], dim, out=alpha[:, shown:soon])
         alpha3 = cv2.merge([alpha, alpha, alpha])
         band = cv2.add(
-            cv2.multiply(bg[s.y0 : s.y1], cv2.bitwise_not(alpha3), scale=1 / 255),
+            cv2.multiply(bg_rows, cv2.bitwise_not(alpha3), scale=1 / 255),
             cv2.multiply(s.ice_img, alpha3, scale=1 / 255),
         )
 
@@ -556,14 +576,11 @@ class CinematicRenderer:
 
         x = float(np.interp(t, s.key_t, s.key_x))
         x0, x1 = max(int(x - 3 * LIGHT_SIGMA), 0), min(int(x + 3 * LIGHT_SIGMA), width)
-        if x1 > x0:
-            profile = np.exp(-(((np.arange(x0, x1) - x) / LIGHT_SIGMA) ** 2)) * LIGHT_ALPHA
+        if x1 > x0 and light > 0:
+            profile = np.exp(-(((np.arange(x0, x1) - x) / LIGHT_SIGMA) ** 2)) * LIGHT_ALPHA * light
             weight = (s.taper[:, None] * profile[None, :])[..., None]
             self._add_float(band, x0, x1, lambda seg: seg + (LIGHT - seg) * weight)
-
-        out = bg.copy()
-        out[s.y0 : s.y1] = band
-        return out
+        return band
 
     @staticmethod
     def _build_header(svg: str, s: _Screen, band: tuple[int, int]) -> np.ndarray | None:
@@ -628,6 +645,61 @@ class CinematicRenderer:
             full_a=full_a,
         )
 
+    # -- stacked systems (teleprompter)
+
+    def _setup_stack(self) -> None:
+        h = self.size[1]
+        gap = STACK_GAP * h
+        self._ink_rows = []  # (top, bottom) of the ink inside each band
+        for sc in self.screens:
+            rows = np.where(np.maximum(sc.static, sc.ink).max(axis=1) > 20)[0]
+            span = (int(rows[0]), int(rows[-1])) if len(rows) else (0, sc.y1 - sc.y0)
+            self._ink_rows.append(span)
+        # where each system's ink starts, in a tall column with every system under the previous
+        heights = [bottom - top for top, bottom in self._ink_rows]
+        self._tops = np.concatenate([[0.0], np.cumsum(np.array(heights) + gap)])[:-1]
+        self._pad = max(sc.y1 - sc.y0 for sc in self.screens) + int(max(heights) + gap)
+        # the system being played starts just under the title; the music that has been played
+        # fades out above it, the next systems fill the frame below and fade out over the author
+        self._read_top = STACK_FADE[0][1] * h
+        a, b = round(self._read_top - 0.07 * h), round(self._read_top - 0.01 * h)
+        c, d = (round(x * h) for x in STACK_FADE[1])
+        ramp_in = np.linspace(0, 1, b - a, dtype=np.float32) ** 1.5
+        ramp_out = np.linspace(1, 0, d - c, dtype=np.float32) ** 1.5
+        self._fades = ((0, a, None), (a, b, ramp_in), (c, d, ramp_out), (d, h, None))
+
+    def _stack_frame(self, bg: np.ndarray, score_time: float, audio_time: float) -> np.ndarray:
+        """Several systems one under the other; the stack moves up (eased) as the music goes
+        on to the next system, which is timed like a page swap (it waits for held notes)."""
+        h = self.size[1]
+        first, second, mix = self._which_screens(score_time, audio_time)
+        pos = first + (mix * mix * (3 - 2 * mix) if second != first else 0.0)
+        scroll = float(np.interp(pos, np.arange(len(self._tops)), self._tops))
+        key, _ = self.timeline.at(score_time)
+        pad = self._pad
+        canvas = cv2.copyMakeBorder(bg, pad, pad, 0, 0, cv2.BORDER_CONSTANT)
+        for k, sc in enumerate(self.screens):
+            if k < first:
+                continue  # played systems are gone; the one being left fades out as it moves up
+            ink_top = self._read_top + self._tops[k] - scroll
+            r0 = round(ink_top) - self._ink_rows[k][0] + pad
+            r1 = r0 + (sc.y1 - sc.y0)
+            if r0 < 0 or r1 > canvas.shape[0]:
+                continue  # well off screen
+            light = 1.0 if k == key.page else 0.0
+            band = self._band(canvas[r0:r1], sc, score_time, light)
+            if k == first and second != first:
+                band = cv2.addWeighted(canvas[r0:r1], pos - first, band, 1 - (pos - first), 0)
+            canvas[r0:r1] = band
+        out = canvas[pad : pad + h]
+        for a, b, ramp in self._fades:
+            if ramp is None:
+                out[a:b] = bg[a:b]
+            else:
+                mixed = bg[a:b] + (out[a:b].astype(np.float32) - bg[a:b]) * ramp[:, None, None]
+                out[a:b] = np.clip(mixed, 0, 255).astype(np.uint8)
+        return out
+
     def _audio_at(self, score_time: float) -> float:
         return self.to_audio(score_time) if self.to_audio else score_time
 
@@ -663,6 +735,11 @@ class CinematicRenderer:
     def _score_frame(
         self, bg: np.ndarray, score_time: float, audio_time: float, text: bool = True
     ) -> np.ndarray:
+        if self.stack:
+            out = self._stack_frame(bg, score_time, audio_time)
+            if text and self._text:
+                self._draw_text(out, self._text)
+            return out
         first, second, mix = self._which_screens(score_time, audio_time)
         out = self._screen_on(bg, first, score_time)
         if second != first:
