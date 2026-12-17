@@ -80,7 +80,9 @@ score2video render score.musicxml recording.mp3 --layout slide    # stands still
   left in under a second and the passage goes on just after the clef.
 
 In both, the clef and key signature stay at the left edge and the music fades out just before
-them. In the cinematic style the notes still to come are shown dimmed and light up as they sound.
+them. In the cinematic style each note fades in, dimmed, a little before it sounds and lights up on
+its attack: `--ahead SECONDS` sets how long before (default 2 when scrolling, 0 with pages; `0`
+makes notes appear only as they sound, a large value shows the whole line).
 `--auto-layout` and `--systems-per-page` do not apply.
 
 Useful options: `--theme dark`, `--accent "#e0b050"`, `--size 1280x720`, `--fps 24`, `--scale 70`

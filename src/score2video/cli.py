@@ -82,6 +82,7 @@ def _make_renderer(score, opts: dict):
             outro=opts["outro"],
             credits=opts["credits"],
             scroll=opts["scroll"],
+            ahead=opts["ahead"],
         )
     return FrameRenderer(
         score,
@@ -172,6 +173,7 @@ def _render(args: argparse.Namespace) -> int:
         "accent": args.accent,
         "center": bool(args.systems_per_page),
         "scroll": scroll,
+        "ahead": args.ahead if args.ahead is not None else (2.0 if scroll else 0.0),
     }
     jobs = args.jobs if args.jobs else min(os.cpu_count() or 1, 4)
     renderer = _make_renderer(score, opts) if (args.preview is not None or jobs == 1) else None
@@ -351,6 +353,14 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         metavar="LINE",
         help="credit line on the closing card; repeat for several (cinematic, needs --outro)",
+    )
+    style.add_argument(
+        "--ahead",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="show each note dimmed this long before it sounds (cinematic; default 2 with "
+        "--layout scroll/slide, 0 with pages; 0 = notes appear only as they sound)",
     )
     style.add_argument(
         "--glow",

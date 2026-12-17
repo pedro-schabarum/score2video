@@ -53,7 +53,7 @@ Em vez de telas que trocam, a peça inteira pode virar uma linha só:
 - `--layout scroll`: a linha corre sem parar e a música é lida a cerca de um terço da tela. O movimento é suavizado e desacelera e para junto com a gravação (rit., fermatas).
 - `--layout slide`: a linha fica parada enquanto a música atravessa a tela; perto da borda direita ela desliza para a esquerda em menos de um segundo e o trecho continua logo depois da clave.
 
-Nos dois, a clave e a armadura ficam fixas na borda esquerda e a música se apaga logo antes delas. No estilo cinematográfico as notas que ainda vão soar aparecem esmaecidas e acendem no ataque. `--auto-layout` e `--systems-per-page` não se aplicam.
+Nos dois, a clave e a armadura ficam fixas na borda esquerda e a música se apaga logo antes delas. No estilo cinematográfico cada nota surge esmaecida um pouco antes de soar e acende no ataque: `--ahead SEGUNDOS` define quanto antes (padrão 2 na rolagem e 0 nas páginas; `0` faz a nota surgir só quando soa, um valor grande mostra a linha inteira). `--auto-layout` e `--systems-per-page` não se aplicam.
 
 ## Sincronia com uma gravação real
 

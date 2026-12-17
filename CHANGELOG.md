@@ -4,8 +4,9 @@
 
 - Scrolling layouts: `--layout scroll` (one long line under a fixed reading point, smoothed, slows
   and stops with the recording) and `--layout slide` (the line stands still and slides on near the
-  right edge). The clef and key signature stay at the left edge; in the cinematic style the notes to
-  come are shown dimmed. Both styles.
+  right edge). The clef and key signature stay at the left edge. Both styles.
+- `--ahead SECONDS` (cinematic): each note fades in, dimmed, that long before it sounds, then
+  lights up on its attack. Default 2 when scrolling, 0 with pages.
 
 ## 0.2.0 (2026-12-17)
 

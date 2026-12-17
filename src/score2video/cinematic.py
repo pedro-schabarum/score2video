@@ -60,7 +60,8 @@ CROSSFADE = 0.6  # seconds between screens
 HOLD_GAP = 1.2  # a gap this long between the last note of a screen and the next one is a hold
 HOLD_CROSSFADE = 0.3  # seconds of the short crossfade used after a hold
 ZOOM = 0.05  # background zoom over the whole piece
-AHEAD = 0.3  # scrolling: notes still to come are shown at this opacity, then light up
+AHEAD = 0.3  # --ahead: opacity of a note that is about to sound, before it lights up
+AHEAD_FADE = 0.5  # --ahead: seconds a coming note takes to fade in to that opacity
 HEADER_FADE = 60  # scrolling: pixels over which the music fades out under the fixed clef
 FADE_IN, FADE_OUT = 1.5, 2.0
 
@@ -167,7 +168,7 @@ class _Screen:
     taper: np.ndarray  # (h,) vertical falloff of the travelling light
     first_t: float
     dy: int = 0  # rows the engraving was moved down to centre it
-    static_a: np.ndarray | None = None  # staves (and, scrolling, dim notes to come), uint8
+    static_a: np.ndarray | None = None  # staves at their opacity, uint8
     full_a: np.ndarray | None = None  # staves + all notes, uint8
     ice_img: np.ndarray | None = None  # solid ice-white band, uint8
 
@@ -409,7 +410,10 @@ class CinematicRenderer:
         outro: float = 0.0,
         credits: tuple[str, ...] = (),
         scroll: str | None = None,
+        ahead: float = 0.0,
     ) -> None:
+        """`ahead`: seconds (score time) before its attack that a note fades in, dimmed, so the
+        eye can see it coming; 0 keeps notes hidden until they sound."""
         if reveal not in {"wipe", "pop"}:
             raise ValueError("reveal must be 'wipe' or 'pop'")
         self.reveal = reveal
@@ -456,11 +460,10 @@ class CinematicRenderer:
         )
         for sc in self.screens:
             sc.static_a = np.rint(sc.static * STAFF_OPACITY).astype(np.uint8)
-            if scroll:  # the reader should see what is coming: notes to come, dimmed
-                sc.static_a = np.maximum(sc.static_a, np.rint(sc.ink * AHEAD).astype(np.uint8))
             sc.full_a = np.maximum(sc.static_a, sc.ink)
             sc.ice_img = np.empty((sc.y1 - sc.y0, size[0], 3), np.uint8)
             sc.ice_img[:] = ICE.astype(np.uint8)
+        self.ahead = max(ahead, 0.0)
         self._bg_np = np.array(self._background)
         rng = np.random.default_rng(3)
         self._grain = []  # (add, subtract) pairs of uint8 noise, applied with saturation
@@ -504,6 +507,12 @@ class CinematicRenderer:
         # staves everywhere, and the notes that have settled, in one saturating uint8 blend
         alpha = s.static_a.copy()
         alpha[:, :settled] = s.full_a[:, :settled]
+        if self.ahead > 0:  # notes about to sound fade in, dimmed, before they light up
+            soon = int(np.searchsorted(tc, t + self.ahead, side="right"))
+            if soon > shown:
+                level = np.clip((t - (tc[shown:soon] - self.ahead)) / AHEAD_FADE, 0, 1) * AHEAD
+                dim = np.rint(s.ink[:, shown:soon] * level[None, :]).astype(np.uint8)
+                np.maximum(alpha[:, shown:soon], dim, out=alpha[:, shown:soon])
         alpha3 = cv2.merge([alpha, alpha, alpha])
         band = cv2.add(
             cv2.multiply(bg[s.y0 : s.y1], cv2.bitwise_not(alpha3), scale=1 / 255),

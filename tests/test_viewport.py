@@ -91,3 +91,21 @@ def test_cli_layout_scroll_preview(tmp_path):
 
 def test_cli_scroll_and_auto_layout_do_not_mix():
     assert main(["render", str(EXAMPLE), "--layout", "slide", "--auto-layout"]) == 1
+
+
+def test_ahead_shows_coming_notes_dimmed_and_only_a_little_ahead(strip):
+    def extra_ink(dt):
+        """How much brighter the score is, around the note `dt` seconds ahead, with --ahead 2."""
+        layers = []
+        for ahead in (0.0, 2.0):
+            r = CinematicRenderer(strip, size=(960, 540), scroll="scroll", ahead=ahead, glow=0)
+            s = r.screens[0]
+            t = float(s.key_t[8])
+            x = int(np.interp(t + dt, s.key_t, s.key_x)) - r.viewport.at(t)
+            band = r._screen_on(np.zeros_like(r._bg_np), 0, t)[s.y0 : s.y1, x - 6 : x + 14]
+            layers.append(band.astype(np.float32))
+        return (layers[1] - layers[0]).max()
+
+    assert extra_ink(1.0) > 30  # within the look-ahead: drawn, dimmed
+    assert extra_ink(1.0) < 120  # ... but well below a note that has sounded
+    assert extra_ink(4.0) < 3  # beyond it: not drawn yet
