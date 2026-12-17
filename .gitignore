@@ -10,3 +10,6 @@ dist/
 
 examples/*.wav
 examples/*.mp3
+
+# local test material (scores, recordings, renders)
+testes/

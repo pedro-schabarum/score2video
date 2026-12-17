@@ -1,12 +1,15 @@
 # score2video
 
 Turn a **MusicXML score** and an **audio recording** into an **animated-score video**: the engraved
-page with a cursor that follows the music and the current measure highlighted.
+page with a cursor that follows the music and the current measure highlighted, or a cinematic
+style where each note lights up as it sounds over your artwork.
 
 No AI involved. The score is engraved by [Verovio](https://www.verovio.org), the playback timing comes
 from the score itself, and the video is encoded with ffmpeg.
 
 ![preview](docs/preview.png)
+
+<sub>*Flammen* (piano), cinematic style with `--reveal pop --glow 2`. Score and artwork by the author.</sub>
 
 ## Quick start
 

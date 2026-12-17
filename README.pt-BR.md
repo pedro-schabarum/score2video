@@ -31,6 +31,12 @@ score2video render partitura.musicxml gravacao.mp3 --style cinematic \
 
 Sem `--background` é gerado um fundo escuro esfumaçado.
 
+Ajustes do estilo:
+
+- `--reveal wipe` (padrão): a nota surge numa varredura suave da esquerda para a direita, bom para música lenta e fluida.
+- `--reveal pop`: cada nota surge inteira no ataque, dá mais ataque a músicas rítmicas.
+- `--glow N`: intensidade do brilho. `1` é o padrão, `2` ou mais faz cada nota "estourar" em branco-quente com halo maior, `0` desliga. O halo de cada nota nunca é cortado pela revelação.
+
 ## Sincronia com uma gravação real
 
 | Situação | Opção |
