@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -53,13 +54,15 @@ def encode(
         cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
     cmd += ["-movflags", "+faststart", str(out)]
 
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        for frame in frames:
-            proc.stdin.write(frame)
-        proc.stdin.close()
-    except BrokenPipeError:
-        pass  # ffmpeg quit early; its stderr explains why
-    err = proc.stderr.read().decode(errors="replace")
-    if proc.wait() != 0:
-        raise RuntimeError(f"ffmpeg failed:\n{err}")
+    # stderr goes to a file: a pipe nobody reads while frames are written could fill and block
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
+        try:
+            for frame in frames:
+                proc.stdin.write(frame)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass  # ffmpeg quit early; its log explains why
+        if proc.wait() != 0:
+            log.seek(0)
+            raise RuntimeError(f"ffmpeg failed:\n{log.read().decode(errors='replace')}")

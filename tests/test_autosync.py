@@ -106,3 +106,12 @@ def test_sync_follows_accelerando_ritardando_and_a_long_fermata(tmp_path):
     fitted = build_warp(score, anchors=result.anchors)
     error = np.array([fitted.to_audio(t) for t in attacks]) - truth
     assert np.abs(error).max() < 0.06
+
+
+def test_beam_keeps_only_the_cheapest_candidates():
+    from score2video.autosync import BEAM, _prune
+
+    cands = {j: (float(-j), None, 1.0) for j in range(BEAM * 3)}
+    kept = _prune(cands)
+    assert len(kept) == BEAM
+    assert min(kept) == BEAM * 2  # the cheapest are the highest j here

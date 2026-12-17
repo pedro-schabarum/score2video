@@ -212,3 +212,7 @@ def test_swap_is_timed_on_the_recording_not_on_the_written_tempo(score):
     start = 2.0 * r.screens[1].first_t
     begin, finish = r._crossfade_window(1)
     assert begin < start <= finish
+
+
+def test_credit_without_outro_is_an_error():
+    assert main(["render", str(EXAMPLE), "--style", "cinematic", "--credit", "x"]) == 1

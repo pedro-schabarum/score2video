@@ -136,6 +136,7 @@ WINDOW = 0.35  # seconds around the predicted position where an onset may match
 SIGMA = 0.05
 HOLD_COST = 7.0  # a held note (fermata, breath): the next attack comes late, by any amount
 MAX_HOLD = 8.0  # seconds of extra waiting that a hold may add
+BEAM = 200  # candidate onsets kept per score attack; keeps long pieces linear in time
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,13 @@ class Match:
     score_t: float
     audio_t: float
     index: int  # position in the list of score attacks
+
+
+def _prune(cands: dict) -> dict:
+    """Keep the BEAM cheapest candidates (beam search): the rest never win in practice."""
+    if len(cands) <= BEAM:
+        return cands
+    return dict(sorted(cands.items(), key=lambda kv: kv[1][0])[:BEAM])
 
 
 def _viterbi(
@@ -156,6 +164,7 @@ def _viterbi(
         for j in np.where(times < first + lead + score_t[i] * rate0 + 1.0)[0]:
             cost = i * SKIP_COST + 0.5 * (times[j] - first) / SIGMA * 0.1 - 0.5 * onsets.strength[j]
             states[i][int(j)] = (cost, None, rate0)
+    states[0] = _prune(states[0])
 
     for i in range(1, n):
         for back in range(1, MAX_SKIP + 2):
@@ -182,6 +191,7 @@ def _viterbi(
                         cur = states[i].get(j)
                         if cur is None or cost < cur[0]:
                             states[i][j] = (cost, (p, jp), rate)  # the tempo is not changed by it
+        states[i] = _prune(states[i])
 
     best: tuple[float, int, int] | None = None
     for i in range(max(n - MAX_SKIP - 1, 0), n):

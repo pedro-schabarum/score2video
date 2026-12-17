@@ -120,6 +120,8 @@ def _render(args: argparse.Namespace) -> int:
         args.scale = 110 if cinematic else 80
     if (args.intro or args.outro or args.credit) and not cinematic:
         raise ValueError("--intro, --outro and --credit need --style cinematic")
+    if args.credit and not args.outro:
+        raise ValueError("--credit lines go on the closing card: add --outro SECONDS")
     if cinematic:
         args.systems_per_page = 1
     if args.auto_layout:
