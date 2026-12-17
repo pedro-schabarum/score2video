@@ -1,0 +1,197 @@
+"""Read a MusicXML full score into plain note events, for analysis and reduction.
+
+Everything here works in sounding pitch (MIDI numbers) and in quarter notes from the start of
+the piece. Transposing instruments are brought to concert pitch with their <transpose> element,
+and tied notes are merged into a single event.
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from fractions import Fraction
+from pathlib import Path
+
+_STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+PERCUSSION_WORDS = ("timpani", "cymbal", "drum", "percussion", "triangle", "gong", "tam")
+
+
+@dataclass
+class Note:
+    part: str  # part id, e.g. "P8"
+    voice: str  # MusicXML voice inside the part ("1", "2"...)
+    measure: int  # index of the measure where the note starts (0-based)
+    onset: Fraction  # quarter notes from the start of the piece
+    dur: Fraction  # quarter notes, ties merged; 0 for grace notes
+    pitch: int  # sounding MIDI number
+    grace: bool = False
+    tuplet: tuple[int, int] | None = None  # (actual, normal), e.g. (3, 2) for a triplet
+
+    @property
+    def end(self) -> Fraction:
+        return self.onset + self.dur
+
+
+@dataclass
+class Measure:
+    number: str  # as printed in the score
+    start: Fraction
+    length: Fraction  # actual length (what the parts fill), in quarter notes
+    time: tuple[int, int]
+    tempo: float | None = None  # quarter-note BPM set at the start of this measure, if any
+    words: list[str] = field(default_factory=list)  # rit., a tempo, dolce...
+    fermata: bool = False
+
+
+@dataclass
+class Part:
+    id: str
+    name: str
+    percussion: bool
+
+
+@dataclass
+class FullScore:
+    parts: list[Part]
+    measures: list[Measure]
+    notes: list[Note]
+
+    def part(self, pid: str) -> Part:
+        return next(p for p in self.parts if p.id == pid)
+
+
+def _midi(pitch: ET.Element, octave_shift: int, chromatic: int) -> int:
+    step = _STEP[pitch.findtext("step")]
+    alter = round(float(pitch.findtext("alter") or 0))
+    octave = int(pitch.findtext("octave")) + octave_shift
+    return 12 * (octave + 1) + step + alter + chromatic
+
+
+def _is_percussion(name: str, part_el: ET.Element) -> bool:
+    if any(w in name.lower() for w in PERCUSSION_WORDS):
+        return True
+    return any(c.findtext("sign") == "percussion" for c in part_el.iter("clef"))
+
+
+def load_full_score(path: str | Path) -> FullScore:
+    root = ET.parse(path).getroot()
+    if root.tag != "score-partwise":
+        raise ValueError("only partwise MusicXML is supported")
+
+    names = {
+        sp.get("id"): (sp.findtext("part-name") or sp.get("id")).strip()
+        for sp in root.iter("score-part")
+    }
+    part_els = root.findall("part")
+    parts = [Part(p.get("id"), names.get(p.get("id"), p.get("id")), False) for p in part_els]
+    for part, el in zip(parts, part_els):
+        part.percussion = _is_percussion(part.name, el)
+
+    # Measure grid from the first part (all parts of a partwise score share it).
+    measures: list[Measure] = []
+    time = (4, 4)
+    pos = Fraction(0)
+    for m in part_els[0].findall("measure"):
+        ts = m.find("attributes/time")
+        if ts is not None and ts.findtext("beats"):
+            time = (int(ts.findtext("beats")), int(ts.findtext("beat-type")))
+        measures.append(Measure(m.get("number"), pos, Fraction(0), time))
+        pos += Fraction(4 * time[0], time[1])  # provisional, fixed below
+
+    lengths = [Fraction(0)] * len(measures)
+    notes: list[Note] = []
+    for part, el in zip(parts, part_els):
+        divisions = 1
+        chromatic = 0
+        octave_shift = 0
+        open_ties: dict[tuple[str, int], Note] = {}
+        for mi, m in enumerate(el.findall("measure")):
+            cursor = Fraction(0)
+            longest = Fraction(0)
+            last_onset = Fraction(0)
+            for item in m:
+                if item.tag == "attributes":
+                    if item.findtext("divisions"):
+                        divisions = int(item.findtext("divisions"))
+                    tr = item.find("transpose")
+                    if tr is not None:
+                        chromatic = int(tr.findtext("chromatic") or 0)
+                        octave_shift = int(tr.findtext("octave-change") or 0)
+                elif item.tag == "backup":
+                    cursor -= Fraction(int(item.findtext("duration")), divisions)
+                elif item.tag == "forward":
+                    cursor += Fraction(int(item.findtext("duration")), divisions)
+                    longest = max(longest, cursor)
+                elif item.tag == "note":
+                    grace = item.find("grace") is not None
+                    dur = (
+                        Fraction(0)
+                        if grace
+                        else Fraction(int(item.findtext("duration") or 0), divisions)
+                    )
+                    if item.find("chord") is not None:
+                        onset = last_onset
+                    else:
+                        onset = cursor
+                        cursor += dur
+                        longest = max(longest, cursor)
+                    last_onset = onset
+                    pitch = item.find("pitch")
+                    if pitch is None or part.percussion:
+                        continue  # rests, unpitched notes
+                    tm = item.find("time-modification")
+                    tup = (
+                        (int(tm.findtext("actual-notes")), int(tm.findtext("normal-notes")))
+                        if tm is not None
+                        else None
+                    )
+                    midi = _midi(pitch, octave_shift, chromatic)
+                    voice = item.findtext("voice") or "1"
+                    ties = {t.get("type") for t in item.findall("tie")}
+                    key = (voice, midi)
+                    if "stop" in ties and key in open_ties and not grace:
+                        prev = open_ties.pop(key)
+                        prev.dur += dur
+                        if "start" in ties:
+                            open_ties[key] = prev
+                        continue
+                    note = Note(part.id, voice, mi, onset, dur, midi, grace, tup)
+                    # absolute onset is set after the measure starts are known
+                    notes.append(note)
+                    if "start" in ties and not grace:
+                        open_ties[key] = note
+            lengths[mi] = max(lengths[mi], longest)
+
+    # Real measure starts (pickups and irregular measures are as long as their content).
+    pos = Fraction(0)
+    for m, length in zip(measures, lengths):
+        nominal = Fraction(4 * m.time[0], m.time[1])
+        m.start = pos
+        m.length = length if length > 0 else nominal
+        pos += m.length
+    for n in notes:
+        n.onset += measures[n.measure].start
+
+    _read_directions(part_els, measures)
+    notes.sort(key=lambda n: (n.onset, -n.pitch))
+    return FullScore(parts, measures, notes)
+
+
+def _read_directions(part_els: list[ET.Element], measures: list[Measure]) -> None:
+    for el in part_els:
+        for mi, m in enumerate(el.findall("measure")):
+            meas = measures[mi]
+            for snd in m.iter("sound"):
+                if snd.get("tempo") and meas.tempo is None:
+                    meas.tempo = float(snd.get("tempo"))
+            for w in m.iter("words"):
+                text = (w.text or "").strip()
+                if text and text not in meas.words:
+                    meas.words.append(text)
+            if m.find(".//fermata") is not None:
+                meas.fermata = True
+
+
+def midi_name(p: int) -> str:
+    names = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+    return f"{names[p % 12]}{p // 12 - 1}"
