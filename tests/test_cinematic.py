@@ -62,3 +62,10 @@ def test_cli_cinematic_preview(tmp_path):
     code = main(["render", str(EXAMPLE), "--style", "cinematic", "--size", "960x540",
                  "--preview", "6", "--title", "Scale", "-o", str(out)])
     assert code == 0 and out.stat().st_size > 5000
+
+
+def test_clefs_and_key_signatures_are_drawn(score):
+    static, _ = split_svg(score.pages[0])
+    from score2video.cinematic import _coverage
+
+    assert _coverage(static, SIZE)[:, : SIZE[0] // 4].max() > 100

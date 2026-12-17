@@ -45,7 +45,8 @@ STAFF_OPACITY = 0.5
 NOTE_FADE_IN = 0.12  # seconds a note takes to appear
 NOTE_SETTLE = 0.9  # seconds for the warm glow to decay
 NOTE_LEFT = 34  # pixels left of a note's x position where its glyph (and accidental) starts
-GLOW_STRENGTH = 0.85
+GLOW_STRENGTH = 0.6
+BACKGROUND_MEAN = 30.0  # target mean level of the darkened background (0-255)
 LIGHT_ALPHA = 0.17
 LIGHT_SIGMA = 95.0
 CROSSFADE = 0.6  # seconds between screens
@@ -77,7 +78,8 @@ def _prune(el: ET.Element, keep: str) -> None:
     for child in list(el):
         kind = _kind(child, el)
         if kind == "both":
-            _prune(child, keep)
+            if child.tag.replace(SVG, "") not in {"defs", "style", "desc", "title"}:
+                _prune(child, keep)  # defs hold the glyph symbols for both layers: leave whole
         elif kind != keep:
             el.remove(child)
 
@@ -207,8 +209,10 @@ def _prepare_background(art: Image.Image | None, size: tuple[int, int]) -> Image
     art = art.resize((round(art.width * scale), round(art.height * scale)), Image.LANCZOS)
     left, top = (art.width - w) // 2, (art.height - h) // 2
     art = art.crop((left, top, left + w, top + h))
-    art = art.filter(ImageFilter.GaussianBlur(radius=h / 75))
+    art = art.filter(ImageFilter.GaussianBlur(radius=h / 110))
     pixels = np.array(art, np.float32) * 0.30
+    # art that is already dark would vanish at 30%: lift it until it reads (mean level ~30/255)
+    pixels *= float(np.clip(BACKGROUND_MEAN / max(pixels.mean(), 1.0), 1.0, 3.5))
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     dist = np.hypot((xx - w / 2) / (w / 2), (yy - h / 2) / (h / 2))
     vignette = 1.0 - 0.65 * np.clip((dist - 0.35) / 0.95, 0, 1) ** 1.6
