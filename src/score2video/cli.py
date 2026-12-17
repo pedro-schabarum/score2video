@@ -79,6 +79,8 @@ def _make_renderer(score, opts: dict):
             glow=opts["glow"],
             reveal=opts["reveal"],
             intro=opts["intro"],
+            outro=opts["outro"],
+            credits=opts["credits"],
         )
     return FrameRenderer(
         score,
@@ -116,8 +118,8 @@ def _render(args: argparse.Namespace) -> int:
     cinematic = args.style == "cinematic"
     if args.scale is None:
         args.scale = 110 if cinematic else 80
-    if args.intro and not cinematic:
-        raise ValueError("--intro needs --style cinematic")
+    if (args.intro or args.outro or args.credit) and not cinematic:
+        raise ValueError("--intro, --outro and --credit need --style cinematic")
     if cinematic:
         args.systems_per_page = 1
     if args.auto_layout:
@@ -154,6 +156,8 @@ def _render(args: argparse.Namespace) -> int:
         "glow": args.glow,
         "reveal": args.reveal,
         "intro": args.intro,
+        "outro": args.outro,
+        "credits": tuple(args.credit or ()),
         "theme": args.theme,
         "accent": args.accent,
         "center": bool(args.systems_per_page),
@@ -195,7 +199,9 @@ def _render(args: argparse.Namespace) -> int:
         return 0
 
     require_ffmpeg()
-    total_s = (audio_duration or (warp.to_audio(score.duration) + args.tail)) + args.intro
+    total_s = (
+        (audio_duration or (warp.to_audio(score.duration) + args.tail)) + args.intro + args.outro
+    )
     n_frames = math.ceil(total_s * args.fps)
     out = Path(args.output or Path(args.score).with_suffix(".mp4"))
 
@@ -210,14 +216,16 @@ def _render(args: argparse.Namespace) -> int:
                 print(f"  {100 * n // n_frames:3d}%", file=sys.stderr)
             t = n / args.fps - args.intro
             yield renderer.frame(
-                warp.to_score(t), audio_time=t, total=total_s - args.intro
+                warp.to_score(t), audio_time=t, total=total_s - args.intro - args.outro
             ).tobytes()
 
     def frames_parallel():
         spans = [(a, min(a + CHUNK, n_frames)) for a in range(0, n_frames, CHUNK)]
         ctx = multiprocessing.get_context("spawn")  # same everywhere, Windows included
         with ctx.Pool(
-            jobs, _worker_init, (score, opts, warp, args.fps, total_s - args.intro, args.intro)
+            jobs,
+            _worker_init,
+            (score, opts, warp, args.fps, total_s - args.intro - args.outro, args.intro),
         ) as pool:
             for (first, _), chunk in zip(spans, pool.imap(_worker_frames, spans), strict=True):
                 progress(first)
@@ -232,6 +240,7 @@ def _render(args: argparse.Namespace) -> int:
         audio=args.audio,
         crf=args.crf,
         audio_delay=args.intro,
+        duration=total_s if (args.intro or args.outro) else None,
     )
     print(f"wrote {out} ({n_frames} frames, {total_s:.1f} s)")
     return 0
@@ -306,6 +315,19 @@ def main(argv: list[str] | None = None) -> int:
         default=0.0,
         metavar="SECONDS",
         help="opening card with the title before the music starts (cinematic; 0 = none)",
+    )
+    style.add_argument(
+        "--outro",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="closing card after the music: title and author glide back, credits appear (cinematic)",
+    )
+    style.add_argument(
+        "--credit",
+        action="append",
+        metavar="LINE",
+        help="credit line on the closing card; repeat for several (cinematic, needs --outro)",
     )
     style.add_argument(
         "--glow",

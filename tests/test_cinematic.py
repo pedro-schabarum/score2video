@@ -146,3 +146,43 @@ def test_title_glides_from_the_card_to_its_place():
         bottoms.append(rows.stop)
     assert tops == sorted(tops, reverse=True) and tops[0] > tops[-1]  # title moves up
     assert bottoms == sorted(bottoms) and bottoms[-1] > bottoms[0]  # author moves down
+
+
+def test_closing_card_shows_credits_and_no_staves(score):
+    total = 40.0
+    r = CinematicRenderer(
+        score, size=SIZE, title="Scale", author="Me", outro=6.0, credits=("Composed and played",)
+    )
+    early = np.array(r.frame(38.4, audio_time=total + 0.1, total=total).convert("L"), float)
+    late = np.array(r.frame(38.4, audio_time=total + 3.0, total=total).convert("L"), float)
+    sc = r.screens[0]
+    strip = (slice(sc.y0, sc.y1), slice(SIZE[0] // 5, SIZE[0] // 3))
+    assert np.ptp(late[strip]) < 40  # no staves on the card
+    rows = r._credits[0]
+    assert late[rows].max() > early[rows].max() + 40  # the credits fade in after the title
+    end = np.array(r.frame(38.4, audio_time=total + 5.99, total=total)).mean()
+    assert end < 2  # the video closes on black
+
+
+def test_outro_and_credit_need_the_cinematic_style(tmp_path):
+    out = str(tmp_path / "x.png")
+    for flag in (["--outro", "3"], ["--credit", "x"]):
+        assert main(["render", str(EXAMPLE), *flag, "--preview", "1", "-o", out]) == 1
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_video_outlasts_the_music_by_intro_and_outro(tmp_path):
+    audio = tmp_path / "tone.mp3"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=3", str(audio)],
+        check=True,
+    )
+    out = tmp_path / "o.mp4"
+    code = main(["render", str(EXAMPLE), str(audio), "--style", "cinematic", "--size", "640x360",
+                 "--fps", "4", "--intro", "2", "--outro", "2", "--jobs", "1", "-o", str(out)])  # fmt: skip
+    assert code == 0
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(out)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    assert float(probe.stdout) == pytest.approx(7.0, abs=0.35)

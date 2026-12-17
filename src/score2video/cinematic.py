@@ -326,6 +326,25 @@ def _text_layer(
     return sl, data[sl, :, :3].astype(np.float32), data[sl, :, 3:].astype(np.float32) / 255
 
 
+def _credits_layer(size: tuple[int, int], lines: list[str]):
+    """The credit lines of the closing card, centred under the author."""
+    if not lines:
+        return None
+    w, h = size
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+    font = ImageFont.truetype(str(FONT_DIR / "IMFellEnglish-Italic.ttf"), round(h * 0.034))
+    for i, line in enumerate(lines):
+        y = h * (0.815 + 0.055 * i)
+        for target, fill in ((shadow, (0, 0, 0, 200)), (layer, (*map(int, ICE), 195))):
+            ImageDraw.Draw(target).text((w / 2, y), line, font=font, fill=fill, anchor="ms")
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=h / 160))
+    data = np.array(Image.alpha_composite(shadow, layer))
+    rows = np.where(data[..., 3].max(axis=1) > 0)[0]
+    sl = slice(int(rows[0]), int(rows[-1]) + 1)
+    return sl, data[sl, :, :3].astype(np.float32), data[sl, :, 3:].astype(np.float32) / 255
+
+
 def _premultiplied(text):
     """(rows, keep, add) as uint8 so that region * keep/255 + add draws the text with saturation."""
     if not text:
@@ -354,6 +373,8 @@ class CinematicRenderer:
         glow: float = 1.0,
         reveal: str = "wipe",
         intro: float = 0.0,
+        outro: float = 0.0,
+        credits: tuple[str, ...] = (),
     ) -> None:
         if reveal not in {"wipe", "pop"}:
             raise ValueError("reveal must be 'wipe' or 'pop'")
@@ -372,10 +393,12 @@ class CinematicRenderer:
         self._background = _prepare_background(background, size)
         self._text = _premultiplied(_text_layer(size, title, subtitle, author))
         self.intro = max(intro, 0.0)
+        self.outro = max(outro, 0.0)
         self._words = (size, title, subtitle, author)
+        self._credits = _premultiplied(_credits_layer(size, list(credits))) if outro > 0 else None
         self._card = (
             _premultiplied(_text_layer(size, title, subtitle, author, k=0.0))
-            if self.intro > 0
+            if self.intro > 0 or self.outro > 0
             else None
         )
         for sc in self.screens:
@@ -501,8 +524,19 @@ class CinematicRenderer:
             self._draw_text(out, self._text)
         return out
 
+    def _glide(self, bg: np.ndarray, weight: float, score_time: float) -> np.ndarray:
+        """Card and score traded: `weight` 0 is the card, 1 the score; the title is in transit."""
+        out = cv2.addWeighted(
+            bg, 1 - weight, self._score_frame(bg, score_time, text=False), weight, 0
+        )
+        glide = weight * weight * (3 - 2 * weight)  # ease in and out
+        self._draw_text(out, _premultiplied(_text_layer(*self._words, k=glide)))
+        return out
+
     @staticmethod
     def _draw_text(out: np.ndarray, text) -> None:
+        if not text:  # no title, subtitle or author to show
+            return
         rows, keep, add = text
         out[rows] = cv2.add(cv2.multiply(out[rows], keep, scale=1 / 255), add)
 
@@ -513,20 +547,33 @@ class CinematicRenderer:
         before it (negative `audio_time`). `total` is the length of the music."""
         audio_time = score_time if audio_time is None else audio_time
         video_time = audio_time + self.intro
-        progress = video_time / (total + self.intro) if total else 0.0
+        end = (total or 0.0) + self.outro  # end of the video, in audio time
+        progress = video_time / (end + self.intro) if total else 0.0
         bg = self._zoomed_background(progress)
 
-        # over the last moments of the intro the title glides to its place as the staves appear
-        cross = min(1.5, self.intro / 2)
-        if not self.intro or audio_time >= 0:
-            out = self._score_frame(bg, score_time)
-        elif audio_time <= -cross:
+        # the opening and closing cards trade places with the score over `cross` seconds: the
+        # title glides between its place around the score and the middle of the frame
+        cross = min(1.5, self.intro / 2) if self.intro else 1.5
+        cross_out = min(1.5, self.outro / 2) if self.outro else 1.5
+        closing = bool(self.outro and total)
+        if self.intro and audio_time <= -cross:
             out = self._card_frame(bg)
-        else:
+        elif self.intro and audio_time < 0:
             weight = (audio_time + cross) / cross
-            out = cv2.addWeighted(bg, 1 - weight, self._score_frame(bg, 0.0, text=False), weight, 0)
-            glide = weight * weight * (3 - 2 * weight)  # ease in and out
-            self._draw_text(out, _premultiplied(_text_layer(*self._words, k=glide)))
+            out = self._glide(bg, weight, 0.0)
+        elif closing and audio_time >= total:
+            out = self._card_frame(bg)
+            if self._credits:
+                shown = np.clip((audio_time - total - 0.4) / 1.2, 0.0, 1.0)
+                if shown > 0:
+                    rows = self._credits[0]
+                    drawn = out.copy()
+                    self._draw_text(drawn, self._credits)
+                    out[rows] = cv2.addWeighted(out[rows], 1 - shown, drawn[rows], shown, 0)
+        elif closing and audio_time > total - cross_out:
+            out = self._glide(bg, (total - audio_time) / cross_out, score_time)
+        else:
+            out = self._score_frame(bg, score_time)
 
         self._tick += 1
         plus, minus = self._grain[self._tick % len(self._grain)]
@@ -534,7 +581,7 @@ class CinematicRenderer:
 
         fade = min(video_time / FADE_IN, 1.0)
         if total:
-            fade = min(fade, max((total - audio_time) / FADE_OUT, 0.0))
+            fade = min(fade, max((end - audio_time) / FADE_OUT, 0.0))
         if fade < 1.0:
             out = cv2.convertScaleAbs(out, alpha=max(fade, 0.0))
         return Image.fromarray(out)

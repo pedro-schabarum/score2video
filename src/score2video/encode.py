@@ -34,6 +34,7 @@ def encode(
     audio: str | Path | None = None,
     crf: int = 20,
     audio_delay: float = 0.0,
+    duration: float | None = None,
 ) -> None:
     """Pipe raw RGB frames to ffmpeg. With audio, the video stops when the audio does."""
     cmd = [
@@ -46,7 +47,9 @@ def encode(
             cmd += ["-itsoffset", f"{audio_delay:.3f}"]
         cmd += ["-i", str(audio)]
     cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
-    if audio:
+    if audio and duration:  # the video outlasts the music (an opening or closing card)
+        cmd += ["-af", "apad", "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.3f}"]
+    elif audio:
         cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
     cmd += ["-movflags", "+faststart", str(out)]
 
