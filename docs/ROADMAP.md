@@ -1,10 +1,44 @@
 # Roadmap
 
-## Phase 1: CLI (done, v0.1)
+## Done
 
-`score2video render` and `info`; offset, fit and anchor-based sync; light/dark themes; tests.
+- **v0.1** — `score2video info` and `render`: Verovio engraving on pages that map 1:1 to video
+  pixels, cursor and current-measure highlight, light/dark themes, offset/fit/anchor sync,
+  note-level anchors for ritardandi.
+- **v0.2** — cinematic style (artwork background, notes that light up, `--reveal wipe|pop`,
+  `--glow`, opening and closing cards, page swaps that wait for held notes); assisted sync
+  (`score2video sync`, `render --auto-sync`: spectral-flux onsets, Viterbi with smooth tempo and
+  fermatas, beam search, Douglas-Peucker simplification); `--systems-per-page`, `--auto-layout`,
+  scale that follows the video height; OpenCV renderer and `--jobs`; CI on Python 3.10–3.13.
+  See [CHANGELOG](../CHANGELOG.md).
 
-## Phase 2: job service (queue + workers)
+## 1. Close what is open
+
+- Test `sync` on recordings of human performances (public recordings, DAW renders with pedal and
+  room noise); tune the onset detector for sustained pedal and noise if needed.
+- Fine-tune the closing card.
+- Validate `--jobs` on Windows.
+
+## 2. Layout and checking tools
+
+- **Scrolling layout** as an alternative to pages: no page turns, for fast or long pieces.
+- **Sync report**: a picture of the waveform with detected onsets, matched attacks and anchors,
+  so a bad match is found without watching the whole video.
+- Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.
+
+## 3. Orchestral scores
+
+- Agree on the rules of a good reduction from concrete passages first (where the existing
+  reduction falls short), then decide whether a `reduce` command belongs in this tool.
+- Cinematic display of several staves: melody staff labelled with its instrument, empty staves
+  hidden, highlight per staff.
+
+## 4. Anchor editor
+
+- A simple web page to drag anchors over the waveform and save `anchors.json`: automatic sync
+  suggests, the user corrects.
+
+## 5. Job service (queue + workers)
 
 Goal: rendering a video takes tens of seconds to minutes, so it should not run inside an HTTP request.
 The point of this phase is the backend plumbing around the existing core, not new music features.
@@ -27,30 +61,9 @@ The point of this phase is the backend plumbing around the existing core, not ne
 - **Tests**: API tests with a test database; one end-to-end test that submits a job and downloads
   the video.
 
-## Phase 3: assisted synchronisation (classical signal processing, no ML)
-
-**Done (v0.2):** `score2video sync` and `render --auto-sync` (onsets by spectral flux, Viterbi with
-smooth tempo, anchors simplified by Douglas-Peucker). Still open: test on recordings of human
-performances, tune the detector for pedal and noise, and the items below.
-
-- Suggest anchors automatically by matching each score attack to a detected audio onset, with the
-  tempo allowed to change only smoothly (dynamic programming over the sequence of attacks), and the
-  final chord anchored on the strongest onset before the sound decays. Output an `anchors.json` the
-  user can correct by hand. Chroma-based DTW alone is not accurate enough inside a ritardando: on a
-  real piece it missed measure starts by 0.2 to 0.5 s.
-- A simple web page to drag anchors over a waveform.
-
-## Phase 4: scores and polish
-
-- Multi-staff and orchestral scores: highlight per staff, system-by-system scrolling.
-- Scrolling (horizontal) layout as an alternative to paged layout. `--auto-layout` already keeps
-  pages from flipping too fast, but for very fast or very long pieces a continuous scroll has no
-  page turns at all.
-- Cinematic style is done (crossfade, title text, fades); opening and closing cards done (`--intro`, `--outro`, `--credit`) (the faster renderer is done: OpenCV plus
-  `--jobs`).
-- Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.
-
-## Phase 5: deploy and measure
+## 6. Deploy and measure
 
 - Deploy the compose stack on a small VM, add a load test (k6 or locust) and record throughput:
   seconds of video rendered per CPU-second, and how the queue behaves under load.
+
+Order: 1 → 2 → 3 → 4 → 5 → 6. If the goal is a backend portfolio first, 5 and 6 can come before 3.
