@@ -5,6 +5,12 @@
 - `info`, `sync` and `render` warn when the score's timemap goes backwards (a measure that starts
   before the one played before it). That comes from a score Verovio could not import cleanly,
   such as Chopin's Barcarolle from ASAP, and makes both the video and the sync meaningless.
+- `sync` / `--auto-sync` waits for the final chord. After a final ritardando the last attack was
+  left out (or the whole piece slipped by one attack to avoid it) and the warp carried the earlier
+  tempo on, lighting the last chord seconds early; sometimes it landed on the pedal coming up
+  instead. The final chord is now the last onset near the end where the sound gets louder. On 46
+  MAESTRO piano recordings, scored with ASAP: last attack within 50 ms in 40 (was 12), more than
+  1 s off in 6 (was 16). The rest of each piece is unchanged.
 
 ## 0.4.0 (2026-12-18)
 

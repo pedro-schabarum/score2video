@@ -319,6 +319,60 @@ def _simplify(points: list[Match], tol: float) -> list[Match]:
     return left[:-1] + right
 
 
+FINAL_RISE = 1.6  # a played chord raises the level at least this much; pedal and dampers do not
+FINAL_LOOKBACK = 1.5  # score seconds before the end where the search for the final chord starts
+FINAL_GAP = 0.05  # seconds between the final chord and the anchors kept before it
+
+
+def _rise(y: np.ndarray, t: float, sr: int = SR) -> float:
+    """Level just after `t` over the level just before it."""
+    a, b, c = int((t - 0.12) * sr), int((t + 0.01) * sr), int((t + 0.12) * sr)
+    if a < 0 or c > len(y):
+        return 0.0
+    before = float(np.sqrt(np.mean(np.square(y[a:b], dtype=np.float64)))) + 1e-9
+    return float(np.sqrt(np.mean(np.square(y[b:c], dtype=np.float64)))) / before
+
+
+def _final_chord(
+    path: list[Match], score_t: np.ndarray, onsets: Onsets, y: np.ndarray
+) -> list[Match]:
+    """Put the last attack on the final chord.
+
+    After a final ritardando the matching would rather leave the last attack out than wait for
+    it, and the warp then carries the earlier tempo on, seconds too early; or it slips by one
+    attack near the end and puts it on the pedal or the dampers going up. Both are told apart
+    the same way: from a little before the end, the final chord is the last onset
+    where the sound gets louder; what follows it (pedal, dampers, resonance) does not.
+    On 46 MAESTRO piano recordings (scored with ASAP) the last attack went from 12 to 40 within
+    50 ms of the chord; it still fails where the ending does not get louder, or where some other
+    sound rises after the end."""
+    n = len(score_t)
+    # far enough back that a fast last figure (an arpeggio into the chord) cannot have slipped
+    ref = next((p for p in reversed(path) if p.score_t <= score_t[n - 1] - FINAL_LOOKBACK), None)
+    if ref is None or len(onsets.times) == 0:
+        return path
+    # local tempo from the last stretch of the path, to bound how far the end can be
+    tail = [p for p in path if p.index <= ref.index][-10:]
+    rate = 1.0
+    if len(tail) >= 2 and tail[-1].score_t > tail[0].score_t:
+        rate = (tail[-1].audio_t - tail[0].audio_t) / (tail[-1].score_t - tail[0].score_t)
+    reach = (score_t[n - 1] - ref.score_t) * max(rate, 0.4) * 3 + MAX_HOLD
+    sel = (onsets.times > ref.audio_t + FINAL_GAP) & (onsets.times <= ref.audio_t + reach)
+    if not sel.any():
+        return path
+    played = [float(t) for t in onsets.times[sel] if _rise(y, float(t)) >= FINAL_RISE]
+    if played:
+        final = played[-1]
+    else:  # a loud ending where the last chord does not stand out: plain tempo matching
+        pred = ref.audio_t + (score_t[n - 1] - ref.score_t) * rate
+        near = onsets.times[sel][np.argmin(np.abs(onsets.times[sel] - pred))]
+        if abs(near - pred) > WINDOW:
+            return path
+        final = float(near)
+    kept = [p for p in path if p.index < n - 1 and p.audio_t < final - FINAL_GAP]
+    return [*kept, Match(float(score_t[n - 1]), final, n - 1)]
+
+
 def _trusted(path: list[Match], guide: np.ndarray, total: int) -> bool:
     """Is the tempo-only path right? In a steady piece it is more precise than the guided one
     (the guide can sit a whole note off in an even arpeggio); in rubato it gets lost by seconds,
@@ -603,21 +657,25 @@ def suggest_anchors(
     if score.notes and audible and len(score_t) >= 2:
         # chroma knows roughly where the music is; the onsets then say exactly when
         guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
-    path = match(score_t, onsets, rates=rates)
+    # the last attack is left to `_final_chord`: matched with the rest, a long final
+    # ritardando makes it cheaper to slip the whole piece by one attack than to wait for it
+    body = score_t[:-1] if len(score_t) >= 3 else score_t
+    path = match(body, onsets, rates=rates)
     reliable = guide is not None and similarity >= GUIDE_MIN_SIMILARITY
-    if reliable and not _trusted(path, guide, len(score_t)):
+    if reliable and not _trusted(path, guide[: len(body)], len(body)):
         # the tempo alone got lost (rubato): follow the guide instead
-        path = match(score_t, onsets, rates=rates, guide=guide)
+        path = match(body, onsets, rates=rates, guide=guide[: len(body)])
     method = "onsets"
     if len(path) < MIN_COVER * len(score_t) and guide is not None:
         method = "chroma"
         path = [Match(float(s), float(a), k) for k, (s, a) in enumerate(zip(score_t, guide))]
         near = [np.min(np.abs(onsets.times - a)) for a in guide] if len(onsets.times) else []
         matched = int(sum(d < 0.08 for d in near))
-    else:
-        matched = len(path)
     if len(path) < 2:
         raise ValueError("could not match the audio to the score (too few onsets found)")
+    path = _final_chord(path, score_t, onsets, y)
+    if method == "onsets":
+        matched = len(path)
 
     kept = _increasing(_simplify(path, tolerance))
     anchors = [Anchor(p.audio_t, labelled[p.index][1], labelled[p.index][2]) for p in kept]

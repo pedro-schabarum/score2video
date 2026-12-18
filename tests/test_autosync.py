@@ -175,3 +175,37 @@ def test_guide_lets_the_match_recover_from_rubato():
     err = np.array([abs(p.audio_t - audio[p.index]) for p in path])
     assert np.median(err) < 0.03 and err.max() < 0.06
     assert _trusted(path, guide, len(s))
+
+
+def _thump(y, t, level=0.004, sr=SR):
+    """A soft broadband bump, like the pedal or the dampers going up."""
+    rng = np.random.default_rng(2)
+    n = int(0.15 * sr)
+    k = np.arange(n) / sr
+    a = int(t * sr)
+    y[a : a + n] += (level * rng.standard_normal(n) * np.exp(-k * 30)).astype(np.float32)
+
+
+def test_final_chord_after_a_long_ritardando_is_waited_for(score):
+    # real recordings hold back the last chord far longer than the tempo before it explains;
+    # the matching used to leave it out and the warp carried the old tempo on, seconds early
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 0.5 + 1.1 * attacks
+    times[-1] += 2.5
+    audio = _tones(times, times[-1] + 4)
+    _thump(audio, times[-1] + 1.5)  # and the pedal coming up after it
+    result = suggest_anchors(score, audio)
+    fitted = build_warp(score, anchors=result.anchors)
+    assert abs(fitted.to_audio(attacks[-1]) - times[-1]) < 0.05
+    assert abs(fitted.to_audio(attacks[-2]) - times[-2]) < 0.05
+
+
+def test_final_chord_is_not_put_on_the_pedal_after_it(score):
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 0.5 + 1.1 * attacks
+    audio = _tones(times, times[-1] + 4)
+    _thump(audio, times[-1] + 0.9)
+    _thump(audio, times[-1] + 2.2)
+    result = suggest_anchors(score, audio)
+    fitted = build_warp(score, anchors=result.anchors)
+    assert abs(fitted.to_audio(attacks[-1]) - times[-1]) < 0.05
