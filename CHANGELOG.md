@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-18)
 
 - `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
   soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
