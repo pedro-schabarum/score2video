@@ -165,7 +165,8 @@ def _refine(y: np.ndarray, times: np.ndarray, sr: int) -> np.ndarray:
 # ------------------------------------------------------------------ matching
 
 SKIP_COST = 4.0  # an unmatched score attack, in units of 50 ms of misplacement
-MAX_SKIP = 3  # score attacks that may be skipped in a row
+MAX_SKIP = 10  # score attacks that may be skipped in a row: soft passages and the pedal hide
+# several notes in a row, and with fewer the matching slipped by one attack from there to the end
 WINDOW = 0.35  # seconds around the predicted position where an onset may match
 SIGMA = 0.05
 HOLD_COST = 7.0  # a held note (fermata, breath): the next attack comes late, by any amount

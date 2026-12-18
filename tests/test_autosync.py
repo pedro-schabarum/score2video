@@ -253,3 +253,17 @@ def test_sync_command_reports_when_the_first_note_comes(score, tmp_path, capsys)
     err = capsys.readouterr().err
     assert "first note at 2.40 s (m. 1)" in err
     assert "lead-in" not in err
+
+
+def test_a_run_of_notes_the_detector_misses_does_not_shift_the_rest(score):
+    # a soft passage or the pedal can hide several notes in a row; skipping at most three, the
+    # matching slipped by one attack from there to the end (2.6 s off with 4 missing, lost
+    # with 8)
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 0.5 + 1.1 * attacks
+    keep = np.ones(len(times), bool)
+    keep[20:28] = False
+    result = suggest_anchors(score, _tones(times[keep], times[-1] + 2))
+    fitted = build_warp(score, anchors=result.anchors)
+    err = np.abs([fitted.to_audio(t) - a for t, a in zip(attacks, times)])
+    assert err.max() < 0.05

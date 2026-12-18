@@ -197,11 +197,11 @@ Known limits:
 - Repeats follow Verovio's playback order; if your recording does not play them, use anchors.
 - Pages are fixed-size: very dense scores need a smaller `--scale`.
 - Automatic sync is measured on real recordings: 46 piano performances from MAESTRO (scored with
-  the ASAP annotations: median 13 ms, 84% of beats within 100 ms) and the Bach10 chorales
+  the ASAP annotations: median 13 ms, 83% of beats within 100 ms) and the Bach10 chorales
   (violin, clarinet, saxophone, bassoon: median 63 ms). Dense, rubato-heavy pieces (Chopin
-  op. 10 no. 12, Rachmaninoff) stay near 100 ms, and four or more notes in a row that the
-  detector cannot hear can make the matching slip by one attack; the report points there, and
-  anchors by hand fix it. See
+  op. 10 no. 12, Rachmaninoff) stay near 100 ms, and more than ten notes in a row that the
+  detector cannot hear can make the matching slip; the report points there, and anchors by hand
+  fix it. See
   [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next and the
   job-queue service.
 

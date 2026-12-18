@@ -50,12 +50,12 @@ def test_a_run_of_notes_not_heard_is_a_stretch_to_check(score):
 
 
 def test_a_slip_in_the_matching_is_pointed_at(score):
-    # four notes the recording lacks: more than the matching may skip, so it slips by one
-    # attack from there; the report must send the reader to where that starts
+    # twelve notes the recording lacks: more than the matching may skip, so it slips from there;
+    # the report must send the reader to where that starts
     attacks = np.array([t for t, _ in _labelled(score)])
     times = 0.5 + 1.1 * attacks
     keep = np.ones(len(times), bool)
-    keep[20:24] = False
+    keep[20:32] = False
     result = suggest_anchors(score, _tones(times[keep], times[-1] + 2))
     _, stretches = analyse(score, result)
     assert any(s.start - 1.0 <= times[20] <= s.end + 1.0 for s in stretches)

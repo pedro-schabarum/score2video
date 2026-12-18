@@ -17,6 +17,13 @@
   the music are now left out, and starting after the first attack costs far more. On MAESTRO:
   first attack within 50 ms in 13 of 13 openings that went wrong, and 18 of 22 (was 15) on a
   sample not used to tune it; the rest of each piece is unchanged.
+- `sync` copes with several notes in a row that the detector cannot hear (a soft passage, the
+  pedal): it may now skip up to ten attacks in a row instead of three. With more than three
+  missing, the matching used to slip by one attack from there to the end. On 46 MAESTRO
+  recordings: mean of the median errors 61 → 54 ms, beats within 100 ms 80.3% → 82.9% (Bach
+  prelude BWV 860: 106 → 18 ms; Beethoven op. 31/1: 52 → 19 ms); Bach10 p90 419 → 395 ms. It takes
+  about twice as long (14 → 30 s a piece on average, 60 s at worst). A few pieces get a worse p90
+  (Glinka's Lark, Mozart variations, one Berceuse).
 - `sync` writes a report page next to the anchors, `<score>.sync.html` (`--report PATH`,
   `--no-report`): how far each attack lands from a steady tempo, heard or not; the speed against
   the written tempo; and the stretches worth checking (runs of attacks not heard, tempo jumps and
