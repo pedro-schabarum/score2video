@@ -20,7 +20,7 @@ from .autosync import anchors_to_json, suggest_anchors
 from .cinematic import CinematicRenderer
 from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
-from .score import load_score
+from .score import Score, load_score, timemap_warning
 from .sync import TimeWarp, build_warp, load_anchors
 
 CHUNK = 6  # frames a worker returns at once
@@ -72,8 +72,15 @@ def _size(text: str) -> tuple[int, int]:
         raise argparse.ArgumentTypeError("size must look like 1920x1080") from None
 
 
+def _warn_timemap(score: Score) -> None:
+    warning = timemap_warning(score)
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
+
+
 def _info(args: argparse.Namespace) -> int:
     score = load_score(args.score)
+    _warn_timemap(score)
     print(f"pages:    {len(score.pages)}")
     print(f"measures: {len(score.measure_ids)}")
     print(f"duration: {score.duration:.2f} s (at the tempo written in the score)")
@@ -82,6 +89,7 @@ def _info(args: argparse.Namespace) -> int:
 
 def _sync(args: argparse.Namespace) -> int:
     score = load_score(args.score)
+    _warn_timemap(score)
     result = suggest_anchors(score, args.audio, tolerance=args.tolerance)
     out = Path(args.output or Path(args.score).with_suffix(".anchors.json"))
     out.write_text(json.dumps(anchors_to_json(result.anchors), indent=2) + "\n")
@@ -208,6 +216,7 @@ def _render(args: argparse.Namespace) -> int:
         systems_per_page=args.systems_per_page,
         strip=strip,
     )
+    _warn_timemap(score)
     opts = {
         "size": args.size,
         "cinematic": cinematic,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 import verovio
@@ -115,6 +116,23 @@ def load_score(
 
     return Score(
         pages=pages, events=events, measure_ids=measure_ids, duration=duration, notes=notes
+    )
+
+
+def timemap_warning(score: Score, limit: int = 5) -> str | None:
+    """A timemap that goes backwards (a measure that starts before the one played before it)
+    comes from a score Verovio could not import cleanly, often around tuplets or voices.
+    Video and sync made from it make no sense, so say so; None when the timemap is sound."""
+    starts = [(n, e.t) for n, e in enumerate((e for e in score.events if e.measure_id), 1)]
+    bad = [(n, t, tp) for (_, tp), (n, t) in pairwise(starts) if t <= tp]
+    if not bad:
+        return None
+    shown = ", ".join(f"m. {n} at {t:.2f} s after {tp:.2f} s" for n, t, tp in bad[:limit])
+    more = f" and {len(bad) - limit} more" if len(bad) > limit else ""
+    return (
+        f"the score's timemap goes backwards in {len(bad)} measure(s) ({shown}{more}). "
+        "Verovio did not import this score cleanly (tuplets, voices or repeats are the usual "
+        "cause); the video and any sync will be wrong. Re-export the MusicXML, or try MEI."
     )
 
 

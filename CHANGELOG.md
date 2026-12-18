@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `info`, `sync` and `render` warn when the score's timemap goes backwards (a measure that starts
+  before the one played before it). That comes from a score Verovio could not import cleanly,
+  such as Chopin's Barcarolle from ASAP, and makes both the video and the sync meaningless.
+
 ## 0.4.0 (2026-12-18)
 
 - `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
