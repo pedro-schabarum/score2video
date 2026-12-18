@@ -1,0 +1,76 @@
+name: Release
+
+# Depois que o CI passa na main: se a versão do pyproject.toml ainda não tem tag,
+# cria a tag vX.Y.Z no commit testado. Depois cria a release de toda tag do
+# CHANGELOG que ainda não tem uma, com a seção dela como notas.
+#
+# Para lançar uma versão: subir a versão no pyproject.toml e no __init__.py e
+# trocar "## Unreleased" por "## X.Y.Z (data)" no CHANGELOG, no mesmo commit.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Tag e releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          echo "Versão do pyproject: $version"
+
+          if ! grep -q "^## ${version//./\\.}\b" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md não tem a seção '## $version'."
+            exit 1
+          fi
+
+          # Notas de uma versão: o que fica entre o título dela e o próximo "## ".
+          notes() {
+            awk -v v="$1" '
+              /^## / { f = ($2 == v); next }
+              f' CHANGELOG.md
+          }
+
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "A tag v$version já existe."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "v$version" -m "$version"
+            git push origin "v$version"
+            echo "Tag v$version criada em $(git rev-parse --short HEAD)."
+          fi
+
+          # Releases que faltam, da mais antiga para a mais nova.
+          for v in $(grep -oP '^## \K[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md | sort -V); do
+            git rev-parse -q --verify "refs/tags/v$v" >/dev/null || continue
+            gh release view "v$v" >/dev/null 2>&1 && continue
+            latest=false
+            [ "$v" = "$version" ] && latest=true
+            notes "$v" > notes.md
+            gh release create "v$v" --title "v$v" --notes-file notes.md --verify-tag --latest="$latest"
+            echo "Release v$v criada."
+          done
