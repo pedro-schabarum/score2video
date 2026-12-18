@@ -17,6 +17,12 @@
   the music are now left out, and starting after the first attack costs far more. On MAESTRO:
   first attack within 50 ms in 13 of 13 openings that went wrong, and 18 of 22 (was 15) on a
   sample not used to tune it; the rest of each piece is unchanged.
+- `sync` writes a report page next to the anchors, `<score>.sync.html` (`--report PATH`,
+  `--no-report`): how far each attack lands from a steady tempo, heard or not; the speed against
+  the written tempo; and the stretches worth checking (runs of attacks not heard, tempo jumps and
+  zig-zags), the heaviest twelve first, each with the `render --preview` time. On 46 MAESTRO
+  recordings the stretches covered 14% of the time with a median error of 201 ms inside them and
+  16 ms outside.
 - `sync` reports when the first note comes ("first note at 1.03 s (m. 1)"). It used to print the
   median offset over the opening as "lead-in", which said 6.96 s for a piece starting at 1.03 s.
 

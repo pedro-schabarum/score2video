@@ -109,6 +109,12 @@ def _sync(args: argparse.Namespace) -> int:
         f"{result.max_drift:.2f} s; local tempo {lo:.2f}x to {hi:.2f}x",
         file=sys.stderr,
     )
+    if not args.no_report:
+        from .report import render_report
+
+        page = Path(args.report or Path(args.score).with_suffix(".sync.html"))
+        page.write_text(render_report(score, result, title=Path(args.score).stem), encoding="utf-8")
+        print(f"report: {page} (open it in a browser)", file=sys.stderr)
     missed = result.total - result.matched
     if result.method == "onsets" and missed > 0.25 * result.total:
         print(
@@ -342,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
         default=0.03,
         help="seconds of error accepted when dropping redundant anchors (0.03)",
     )
+    sync_cmd.add_argument(
+        "--report",
+        help="sync report page (default: <score>.sync.html); open it in a browser",
+    )
+    sync_cmd.add_argument("--no-report", action="store_true", help="do not write the report")
     sync_cmd.set_defaults(run=_sync)
 
     render = sub.add_parser("render", help="render an animated-score video")

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import subprocess
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -651,6 +651,11 @@ class SyncResult:
     max_drift: float  # largest gap between the audio and the written tempo (seconds)
     rate_spread: tuple[float, float]  # slowest and fastest local tempo ratio
     method: str = "onsets"  # "onsets", or "chroma" when too few attacks could be heard
+    # for the report: what was matched to what
+    attacks: list[tuple[float, int, int]] = field(default_factory=list)  # (score t, measure, note)
+    path: list[tuple[int, float]] = field(default_factory=list)  # (attack index, audio time)
+    onset_times: list[float] = field(default_factory=list)
+    duration: float = 0.0  # seconds of audio
 
 
 def suggest_anchors(
@@ -720,6 +725,10 @@ def suggest_anchors(
         max_drift=float(drift.max()),
         rate_spread=(float(np.percentile(local, 5)), float(np.percentile(local, 95))),
         method=method,
+        attacks=list(labelled),
+        path=[(p.index, p.audio_t) for p in path],
+        onset_times=[float(t) for t in onsets.times],
+        duration=float(duration),
     )
 
 
