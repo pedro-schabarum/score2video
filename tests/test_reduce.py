@@ -124,3 +124,42 @@ def test_mei_marks_staves_that_may_hide(tmp_path):
     write_musicxml(reduce_score(fs, _melody(fs)), xml)
     write_mei(xml, mei)
     assert 'optimize="true"' in mei.read_text()
+
+
+def test_eighths_are_beamed_by_half_measure(tmp_path):
+    run = [_n("P1", 0, F(k, 2), F(1, 2), 60 + k) for k in range(8)]
+    fs = _score(run + [_n("P4", 0, 0, 4, 48)])
+    out = tmp_path / "r.musicxml"
+    write_musicxml(reduce_score(fs, _melody(fs)), out)
+    melody = ET.parse(out).getroot().find("part").find("measure")
+    beams = [n.findtext("beam") for n in melody.findall("note")]
+    assert beams == ["begin", "continue", "continue", "end"] * 2
+
+
+def test_rests_are_drawn_with_the_staves_not_lit():
+    from score2video.cinematic import split_svg
+
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg"><g class="system"><g class="measure">'
+        '<g class="staff"><path d="M0 0"/><g class="layer"><g class="note" id="n"><path d="M1 1"/>'
+        '</g><g class="rest" id="r"><path d="M2 2"/></g></g></g></g></g></svg>'
+    )
+    static, ink = split_svg(svg)
+    assert 'id="r"' in static and 'id="r"' not in ink
+    assert 'id="n"' in ink and 'id="n"' not in static
+
+
+def test_beamed_chords_keep_every_attack(tmp_path):
+    """Beams on every note of a chord made Verovio drop notes on import."""
+    import verovio
+
+    thirds = [_n("P1", 0, F(k, 2), F(1, 2), 72 + k) for k in range(8)]
+    thirds += [_n("P1", 0, F(k, 2), F(1, 2), 68 + k) for k in range(8)]
+    fs = _score(thirds + [_n("P4", 0, 0, 4, 48)])
+    out = tmp_path / "r.musicxml"
+    write_musicxml(reduce_score(fs, _melody(fs, ("P4", "1"))), out)
+    tk = verovio.toolkit()
+    verovio.enableLog(verovio.LOG_ERROR)
+    tk.loadFile(str(out))
+    attacks = [e for e in tk.renderToTimemap({}) if e.get("on")]
+    assert len(attacks) == 8

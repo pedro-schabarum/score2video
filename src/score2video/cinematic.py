@@ -41,8 +41,21 @@ WARM = np.array((255, 196, 120), np.float32)  # a note that has just sounded
 HOT = np.array((255, 244, 214), np.float32)  # flash at the very start of a note (--glow > 1)
 LIGHT = np.array((246, 232, 200), np.float32)  # golden light that follows the music
 
-STATIC_CLASSES = {"clef", "keySig", "meterSig", "barLine", "grpSym", "mNum", "label", "labelAbbr"}
-STRUCTURE_CLASSES = {"page-margin", "system", "measure", "staff"}
+# rests stay with the staves: they never "sound", so they never light up or glow
+STATIC_CLASSES = {
+    "clef",
+    "keySig",
+    "meterSig",
+    "barLine",
+    "grpSym",
+    "mNum",
+    "label",
+    "labelAbbr",
+    "rest",
+    "mRest",
+    "multiRest",
+}
+STRUCTURE_CLASSES = {"page-margin", "system", "measure", "staff", "layer"}
 DROPPED_CLASSES = {"pgHead", "pgFoot"}
 
 STAFF_OPACITY = 0.5

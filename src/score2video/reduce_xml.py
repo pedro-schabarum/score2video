@@ -142,7 +142,9 @@ def _write_voice(
     acc: _Accidentals,
     fermatas: set[Fraction],
     hide_rests: bool,
+    beat_group: Fraction = Fraction(1),
 ) -> None:
+    written: list[tuple[Fraction, Fraction, str, list[ET.Element]]] = []
     pos = Fraction(0)
     timeline: list[Event] = []
     for ev in events:
@@ -173,11 +175,14 @@ def _write_voice(
         for k, (value, kind, dots) in enumerate(pieces):
             first, last = k == 0, k == len(pieces) - 1
             chord = ev.notes or [None]
+            els: list[ET.Element] = []
+            written.append((at, value, kind if ev.notes else "rest", els))
             for c, n in enumerate(chord):
                 attrs = {}
                 if n is None and hide_rests and not only_rests:
                     attrs["print-object"] = "no"
                 el = _sub(meas, "note", **attrs)
+                els.append(el)
                 if c > 0:
                     _sub(el, "chord")
                 if n is None:
@@ -214,6 +219,64 @@ def _write_voice(
                     if first and c == 0 and at in fermatas and voice in (1, 5):
                         _sub(notations, "fermata", type="upright")
             at += value
+    _beam(written, beat_group)
+
+
+_FLAGS = {"eighth": 1, "16th": 2, "32nd": 3}
+
+
+def beat_group(time: tuple[int, int]) -> Fraction:
+    """How much music one beam may span: two beats in 2/4 and 4/4, a dotted quarter in 6/8,
+    9/8 and 12/8, one beat otherwise."""
+    beats, unit = time
+    if unit == 8 and beats % 3 == 0:
+        return Fraction(3, 2)
+    if unit == 4 and beats in (2, 4):
+        return Fraction(2)
+    return Fraction(4, unit)
+
+
+def _beam(written: list[tuple[Fraction, Fraction, str, list[ET.Element]]], span: Fraction) -> None:
+    """Beam runs of eighths and shorter that sit inside one beat group, with no rest between."""
+    groups: list[list[tuple[Fraction, Fraction, str, list[ET.Element]]]] = []
+    for item in written:
+        at, _, kind, _ = item
+        prev = groups[-1][-1] if groups and groups[-1] else None
+        joins = (
+            kind in _FLAGS
+            and prev is not None
+            and prev[0] + prev[1] == at
+            and prev[0] // span == at // span
+        )
+        if joins:
+            groups[-1].append(item)
+        else:
+            groups.append([item] if kind in _FLAGS else [])
+    for group in groups:
+        if len(group) < 2:
+            continue
+        levels = [_FLAGS[kind] for _, _, kind, _ in group]
+        for i, (_, _, _, els) in enumerate(group):
+            marks = []
+            for level in range(1, max(levels) + 1):
+                if levels[i] < level:
+                    continue
+                before = i > 0 and levels[i - 1] >= level
+                after = i + 1 < len(group) and levels[i + 1] >= level
+                if before and after:
+                    marks.append((level, "continue"))
+                elif before:
+                    marks.append((level, "end"))
+                elif after:
+                    marks.append((level, "begin"))
+                else:
+                    marks.append((level, "backward hook" if i else "forward hook"))
+            el = els[0]  # only on the chord's first note: Verovio drops chords beamed per note
+            where = next((k for k, child in enumerate(el) if child.tag == "notations"), len(el))
+            for j, (level, kind) in enumerate(marks):
+                beam = ET.Element("beam", number=str(level))
+                beam.text = kind
+                el.insert(where + j, beam)
 
 
 def _attributes(meas, fifths, time, clefs, staves=None):
@@ -285,7 +348,18 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
             _sub(_sub(d, "direction-type"), "words", rm.label, font_style="italic")
         if mel_8va[i] and (first or not mel_8va[i - 1]):
             _octave_shift(mm, "down", None)
-        _write_voice(mm, rm.melody, m.length, 1, None, None, _Accidentals(m.key), fermatas, False)
+        _write_voice(
+            mm,
+            rm.melody,
+            m.length,
+            1,
+            None,
+            None,
+            _Accidentals(m.key),
+            fermatas,
+            False,
+            beat_group(m.time),
+        )
         if mel_8va[i] and (i == last or not mel_8va[i + 1]):
             _octave_shift(mm, "stop", None)
 
@@ -305,7 +379,16 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
                     _sub(pm, "backup").append(_dur(m.length))
                 stem = ("up" if v == 0 else "down") if two else None
                 _write_voice(
-                    pm, events, m.length, 1 + 4 * k + v, k + 1, stem, acc, fermatas, v == 1
+                    pm,
+                    events,
+                    m.length,
+                    1 + 4 * k + v,
+                    k + 1,
+                    stem,
+                    acc,
+                    fermatas,
+                    v == 1,
+                    beat_group(m.time),
                 )
             if k == 0 and top_8va[i] and (i == last or not top_8va[i + 1]):
                 _octave_shift(pm, "stop", 1)

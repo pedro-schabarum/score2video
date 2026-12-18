@@ -16,6 +16,10 @@
   - Also writes an MEI copy marked so that empty staves are hidden in a system (the melody staff
     where nobody has the tune, the piano under a solo); `render` hides them (Verovio
     `condense: encoded`; other scores are unaffected).
+  - Eighths and shorter are beamed (two beats in 2/4 and 4/4, a dotted quarter in compound
+    time, one beat otherwise).
+- Cinematic style: rests are drawn with the staves (clefs, bar lines) and no longer light up or
+  flicker before their measure is played.
 - `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
   soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
   then pulled onto the onsets that are heard.
