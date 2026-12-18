@@ -30,6 +30,12 @@
   recording whose chroma does not resemble the score gets no say from it. On ASAP piano
   performances (rendered with FluidSynth) the median error on beats went from tens of seconds to
   15–35 ms in Chopin (op. 10 n.º 3, Berceuse), and stays at 11 ms on the Bach C major prelude.
+- The chroma alignment is finer (50 ms frames instead of 100 ms) and also compares where notes
+  start, by pitch class (onset chroma, after Ewert, Müller & Grosche 2009), with 15% of the
+  weight. On the same performances: Chopin Berceuse (Tario) 83 → 21 ms, Rachmaninoff op. 32
+  n.º 5 161 → 63 ms and 116 → 46 ms; the chroma path alone, in the Bach prelude, 203 → 43 ms.
+- Onset detection runs in blocks: peak memory for a 4.5-minute recording went from ~1.1 GB to
+  ~300 MB.
 - Fix: anchors from the chroma path could tie once saved to milliseconds (or cross, when the
   score's timemap runs backwards), and the warp refused them ("anchors must be strictly
   increasing"). Such anchors are now dropped.

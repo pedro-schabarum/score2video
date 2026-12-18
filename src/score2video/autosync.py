@@ -78,9 +78,16 @@ def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
         y, (n_frames, N_FFT), (y.strides[0] * HOP, y.strides[0])
     )
     keep = slice(0, int(8000 / sr * N_FFT))  # attacks are broadband; ignore the top octaves
-    mag = np.abs(np.fft.rfft(frames * window, axis=1))[:, keep]
-    logmag = np.log1p(30.0 * mag)
-    flux = np.maximum(np.diff(logmag, axis=0, prepend=logmag[:1]), 0).sum(axis=1)
+    flux = np.zeros(n_frames, np.float32)
+    prev = None
+    for a in range(0, n_frames, 2048):  # in blocks: the whole spectrogram would take ~1 GB
+        mag = np.abs(np.fft.rfft(frames[a : a + 2048] * window, axis=1))[:, keep]
+        logmag = np.log1p(30.0 * mag).astype(np.float32)
+        before = logmag[:1] if prev is None else prev
+        flux[a : a + len(logmag)] = np.maximum(np.diff(logmag, axis=0, prepend=before), 0).sum(
+            axis=1
+        )
+        prev = logmag[-1:]
 
     # a note's onset reaches the middle of the analysis window a little after it starts
     smooth = np.convolve(flux, np.ones(3) / 3, mode="same")
@@ -344,7 +351,7 @@ def _increasing(points: list[Match]) -> list[Match]:
 
 # ------------------------------------------------------------------ chroma fallback
 
-CHROMA_HOP = 0.1  # seconds per DTW frame
+CHROMA_HOP = 0.05  # seconds per DTW frame
 CHROMA_FFT = 8192  # long window: low notes need the frequency resolution
 DTW_STEPS = ((1, 1, 2), (1, 2, 3), (2, 1, 3), (1, 3, 4), (3, 1, 4))  # (score, audio, weight)
 SKIP_FRAME = 1.0  # cost of each audio frame left out before the first note or after the last
@@ -385,9 +392,78 @@ def _score_chroma(notes: list[tuple[float, float, int]], duration: float):
     return np.arange(n_frames) * CHROMA_HOP, out
 
 
+ONSET_WEIGHT = 0.15  # share of the DTW cost given to the onset chroma (the rest: chroma)
+ONSET_DECAY = (1.0, 0.75, 0.5, 0.25)  # frames after an attack in which it still counts
+ONSET_FFT, ONSET_HOP = 4096, 512
+
+
+def _decay(f: np.ndarray) -> np.ndarray:
+    out = np.zeros_like(f)
+    for k, w in enumerate(ONSET_DECAY):
+        out[k:] += w * f[: len(f) - k]
+    return out
+
+
+def _audio_onset_chroma(y: np.ndarray, n_frames: int) -> np.ndarray:
+    """Where a new note starts, by pitch class, pooled into the chroma frames (DLNCO-like:
+    Ewert, Müller & Grosche 2009). The rise of each pitch class, not its level, so it pins the
+    alignment to the attacks where plain chroma is blurred over a long window."""
+    if len(y) < ONSET_FFT * 2:
+        return np.zeros((n_frames, 12), np.float32)
+    m = 1 + (len(y) - ONSET_FFT) // ONSET_HOP
+    frames = np.lib.stride_tricks.as_strided(
+        y, (m, ONSET_FFT), (y.strides[0] * ONSET_HOP, y.strides[0])
+    )
+    freqs = np.fft.rfftfreq(ONSET_FFT, 1 / SR)
+    band = (freqs > 80) & (freqs < 4000)
+    pc = np.round(69 + 12 * np.log2(freqs[band] / 440)).astype(int) % 12
+    fold = np.zeros((int(band.sum()), 12), np.float32)
+    fold[np.arange(len(pc)), pc] = 1
+    window = np.hanning(ONSET_FFT).astype(np.float32)
+    c = np.zeros((m, 12), np.float32)
+    for a in range(0, m, 1024):
+        mag = np.abs(np.fft.rfft(frames[a : a + 1024] * window, axis=1))[:, band]
+        c[a : a + 1024] = np.log1p(100 * mag) @ fold
+    rise = np.maximum(np.diff(c, axis=0, prepend=c[:1]), 0)
+    # into chroma frames (centre of the onset window -> frame index)
+    idx = ((np.arange(m) * ONSET_HOP + ONSET_FFT / 2) / SR / CHROMA_HOP).astype(int)
+    out = np.zeros((n_frames, 12), np.float32)
+    ok = idx < n_frames
+    np.add.at(out, idx[ok], rise[ok])
+    # keep only what stands out locally: the strength of a frame against the loudest around it
+    strength = out.sum(axis=1)
+    k = max(int(2.0 / CHROMA_HOP), 1)
+    local = np.array([strength[max(0, i - k) : i + k + 1].max() for i in range(n_frames)]) + 1e-9
+    rel = strength / local
+    gate = np.where(rel > 0.15, rel, 0)
+    out = _unit(out) * gate[:, None]
+    return _decay(out)
+
+
+def _score_onset_chroma(notes: list[tuple[float, float, int]], n_frames: int) -> np.ndarray:
+    out = np.zeros((n_frames, 12), np.float32)
+    for start, _, pitch in notes:
+        a = min(int(start / CHROMA_HOP), n_frames - 1)
+        for interval, weight in ((0, 1.0), (7, 0.35), (4, 0.15)):
+            out[a, (pitch + interval) % 12] += weight
+    out = _unit(out)
+    return _decay(out)
+
+
+def _onset_cost(s: np.ndarray, a: np.ndarray) -> np.ndarray:
+    """Squared distance of unit-or-zero vectors, halved: 0 when both agree (also both empty),
+    0.5 when only one side has an attack, 1 for attacks of unrelated pitch classes."""
+    s, a = _unit(s).astype(np.float32), _unit(a).astype(np.float32)
+    out = s @ a.T
+    out *= -1.0
+    out += 0.5 * (s * s).sum(axis=1)[:, None]
+    out += 0.5 * (a * a).sum(axis=1)[None, :]
+    return out
+
+
 def _unit(c: np.ndarray) -> np.ndarray:
     n = np.linalg.norm(c, axis=1, keepdims=True)
-    return np.where(n > 1e-6, c / np.maximum(n, 1e-6), 0)
+    return np.where(n > 1e-6, c / np.maximum(n, 1e-6), 0).astype(np.float32)
 
 
 def _dtw(cost: np.ndarray, free_start: int) -> list[tuple[int, int]]:
@@ -441,14 +517,24 @@ def chroma_path(
     ~0.5 or less = the recording does not sound like this score)."""
     a_t, a_c = _audio_chroma(y)
     s_t, s_c = _score_chroma(score.notes, score.duration)
-    cost = 1 - _unit(s_c) @ _unit(a_c).T
+    cost = _unit(s_c).astype(np.float32) @ _unit(a_c).astype(np.float32).T
+    np.subtract(1.0, cost, out=cost)  # float32 and in place: the matrix is the big allocation
     silent_s = np.linalg.norm(s_c, axis=1) < 1e-6
     level = np.linalg.norm(a_c, axis=1)
     silent_a = level < 1e-3 * max(float(level.max()), 1e-9)
     cost[np.ix_(silent_s, silent_a)] = 0  # silence matches silence
-    path = _dtw(cost.astype(np.float32), free_start=int(5 / CHROMA_HOP))
+    if ONSET_WEIGHT > 0:
+        on_s = _score_onset_chroma(score.notes, len(s_t))
+        on_a = _audio_onset_chroma(y, len(a_t))
+        cost *= 1 - ONSET_WEIGHT
+        on = _onset_cost(on_s, on_a)
+        on *= ONSET_WEIGHT
+        cost += on
+        del on
+    path = _dtw(cost, free_start=int(5 / CHROMA_HOP))
     sounding = [(i, j) for i, j in path if not silent_s[i] and not silent_a[j]]
-    similarity = float(np.mean([1 - cost[i, j] for i, j in sounding])) if sounding else 0.0
+    us, ua = _unit(s_c), _unit(a_c)  # chroma alone, whatever the onsets weighed in the path
+    similarity = float(np.mean([us[i] @ ua[j] for i, j in sounding])) if sounding else 0.0
     ps = s_t[[i for i, _ in path]]
     pa = a_t[[j for _, j in path]]
     at = np.interp(attacks, ps, pa)
