@@ -246,7 +246,10 @@ def test_sync_command_reports_when_the_first_note_comes(score, tmp_path, capsys)
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes((np.clip(y, -1, 1) * 32767).astype(np.int16).tobytes())
-    assert cli.main(["sync", str(EXAMPLE), str(wav), "-o", str(tmp_path / "a.json")]) == 0
+    report = tmp_path / "a.sync.html"
+    args = ["sync", str(EXAMPLE), str(wav), "-o", str(tmp_path / "a.json"), "--report", str(report)]
+    assert cli.main(args) == 0
+    assert report.exists()
     err = capsys.readouterr().err
     assert "first note at 2.40 s (m. 1)" in err
     assert "lead-in" not in err
