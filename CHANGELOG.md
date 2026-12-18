@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
+  soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
+  then pulled onto the onsets that are heard.
+- `sync` / `--auto-sync` follows rubato. The chroma alignment now also checks the attack
+  matching: where the tempo alone lost its place (the next attack earlier or later than a smooth
+  tempo predicts), the matching is redone near the chroma path and may pick up again where it
+  says. Steady pieces keep the tempo-only result, which is the more precise one there; a
+  recording whose chroma does not resemble the score gets no say from it. On ASAP piano
+  performances (rendered with FluidSynth) the median error on beats went from tens of seconds to
+  15–35 ms in Chopin (op. 10 n.º 3, Berceuse), and stays at 11 ms on the Bach C major prelude.
+  On Bach10 (ten chorales, real violin, clarinet, saxophone and bassoon) the median error on
+  notes went from 368 to 63 ms.
+- The chroma alignment is finer (50 ms frames instead of 100 ms) and also compares where notes
+  start, by pitch class (onset chroma, after Ewert, Müller & Grosche 2009), with 15% of the
+  weight. On the same performances: Chopin Berceuse (Tario) 83 → 21 ms, Rachmaninoff op. 32
+  n.º 5 161 → 63 ms and 116 → 46 ms; the chroma path alone, in the Bach prelude, 203 → 43 ms.
+- Onset detection runs in blocks: peak memory for a 4.5-minute recording went from ~1.1 GB to
+  ~300 MB.
+- Fix: anchors from the chroma path could tie once saved to milliseconds (or cross, when the
+  score's timemap runs backwards), and the warp refused them ("anchors must be strictly
+  increasing"). Such anchors are now dropped.
+
 ## 0.3.0 (2026-12-17)
 
 - Scrolling layouts: `--layout scroll` (one long line under a fixed reading point, smoothed, slows

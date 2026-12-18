@@ -86,7 +86,12 @@ def _sync(args: argparse.Namespace) -> int:
     out = Path(args.output or Path(args.score).with_suffix(".anchors.json"))
     out.write_text(json.dumps(anchors_to_json(result.anchors), indent=2) + "\n")
     print(
-        f"matched {result.matched} of {result.total} score attacks to {result.onsets} audio onsets",
+        f"matched {result.matched} of {result.total} score attacks to {result.onsets} audio onsets"
+        + (
+            " (few attacks heard: aligned by pitch content, then onsets)"
+            if result.method == "chroma"
+            else ""
+        ),
         file=sys.stderr,
     )
     lo, hi = result.rate_spread
@@ -96,7 +101,7 @@ def _sync(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     missed = result.total - result.matched
-    if missed > 0.25 * result.total:
+    if result.method == "onsets" and missed > 0.25 * result.total:
         print(
             f"warning: {missed} attacks unmatched; check the result with --preview before trusting it",
             file=sys.stderr,

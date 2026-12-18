@@ -115,3 +115,63 @@ def test_beam_keeps_only_the_cheapest_candidates():
     kept = _prune(cands)
     assert len(kept) == BEAM
     assert min(kept) == BEAM * 2  # the cheapest are the highest j here
+
+
+def test_chroma_fallback_follows_legato_tones():
+    """Soft sine tones with no clear attacks, played 1.3x slower than written after 0.5 s of
+    silence: the chroma path still places the notes, to the ~0.1 s that chroma allows."""
+    from types import SimpleNamespace
+
+    from score2video.autosync import SR, Onsets, chroma_path
+
+    pitches = [60, 64, 67, 72, 65, 69, 62, 67, 60, 64, 71, 67]
+    score = SimpleNamespace(
+        notes=[(float(k), 1.0, p) for k, p in enumerate(pitches)], duration=float(len(pitches))
+    )
+    stretch, lead = 1.3, 0.5
+    y = np.zeros(int(SR * (lead + stretch * len(pitches) + 1)), np.float32)
+    for k, p in enumerate(pitches):
+        a, n = int(SR * (lead + stretch * k)), int(SR * stretch)
+        t = np.arange(n) / SR
+        env = np.minimum(1, np.minimum(t / 0.15, (n / SR - t) / 0.15))  # slow fade in and out
+        y[a : a + n] += 0.3 * env * np.sin(2 * np.pi * 440 * 2 ** ((p - 69) / 12) * t)
+    attacks = np.arange(len(pitches), dtype=float)
+    got = chroma_path(score, y, Onsets(np.zeros(0), np.zeros(0)), attacks)
+    want = lead + stretch * attacks
+    err = np.abs(got - want)
+    assert np.median(err) < 0.15 and err.max() < 0.35
+
+
+def test_anchors_never_tie_after_rounding_to_milliseconds():
+    """A chroma path that holds still gave two anchors 1 µs apart; saved to JSON (ms) they tied
+    and the warp refused them ("anchors must be strictly increasing")."""
+    from score2video.autosync import Match, _increasing
+
+    pts = [
+        Match(0.0, 1.0, 0),
+        Match(0.5, 1.0000004, 1),  # same audio time once rounded
+        Match(1.0, 1.6, 2),
+        Match(0.9, 1.9, 3),  # score time going backwards (a broken timemap)
+        Match(1.5, 2.2, 4),
+    ]
+    kept = _increasing(pts)
+    assert [p.index for p in kept] == [0, 2, 4]
+
+
+def test_guide_lets_the_match_recover_from_rubato():
+    """Attacks that speed up and slow down far faster than the tempo model follows: without help
+    the match loses its place; inside the band of a rough guide it stays on the right notes."""
+    from score2video.autosync import _trusted
+
+    rng = np.random.default_rng(3)
+    s = np.arange(0.0, 30.0, 0.5)
+    ioi = 0.5 * np.exp(0.6 * np.sin(s / 1.3) + 0.15 * rng.standard_normal(len(s)))
+    audio = 1.0 + np.concatenate([[0], np.cumsum(ioi[:-1])])
+    on = detect_onsets(_tones(audio, audio[-1] + 2))
+    guide = audio + 0.12 * np.sin(np.arange(len(s)))  # chroma-like: right place, ~0.1 s off
+
+    path = match(s, on, guide=guide)
+    assert len(path) >= 0.9 * len(s)
+    err = np.array([abs(p.audio_t - audio[p.index]) for p in path])
+    assert np.median(err) < 0.03 and err.max() < 0.06
+    assert _trusted(path, guide, len(s))
