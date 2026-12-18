@@ -3,7 +3,7 @@ import wave
 import numpy as np
 import pytest
 
-from score2video.autosync import SR, detect_onsets, match, suggest_anchors
+from score2video.autosync import SR, Onsets, detect_onsets, drop_lead_in, match, suggest_anchors
 from score2video.score import load_score
 from score2video.sync import _attack_times, build_warp
 
@@ -209,3 +209,25 @@ def test_final_chord_is_not_put_on_the_pedal_after_it(score):
     result = suggest_anchors(score, audio)
     fitted = build_warp(score, anchors=result.anchors)
     assert abs(fitted.to_audio(attacks[-1]) - times[-1]) < 0.05
+
+
+def test_lead_in_noise_is_dropped_but_a_quiet_opening_is_kept():
+    # Teo's Berceuse on MAESTRO: three bumps, then the first note
+    noisy = Onsets(
+        np.array([0.17, 0.24, 0.35, 1.03, 1.99]), np.array([0.24, 0.22, 0.25, 0.74, 0.3])
+    )
+    assert drop_lead_in(noisy).times[0] == 1.03
+    # a fugue opening pp: the first notes are as weak as the ones after them
+    quiet = Onsets(np.array([0.51, 1.04, 1.54, 2.09, 2.6]), np.array([0.2, 0.27, 0.23, 0.25, 0.3]))
+    assert drop_lead_in(quiet).times[0] == 0.51
+
+
+def test_sync_starts_on_the_first_note_not_on_the_noise_before_it(score):
+    # a soft bump one beat before the music (the pedal, a breath): the matching used to start
+    # the piece on it, 0.65 s early, rather than pay for waiting
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 1.5 + 1.1 * attacks
+    audio = _tones(times, times[-1] + 2) + 0.04 * _tones([times[0] - 0.66], times[-1] + 2)
+    result = suggest_anchors(score, audio)
+    fitted = build_warp(score, anchors=result.anchors)
+    assert abs(fitted.to_audio(attacks[0]) - times[0]) < 0.05

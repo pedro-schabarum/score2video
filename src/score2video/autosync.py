@@ -68,6 +68,25 @@ class Onsets:
     strength: np.ndarray  # 0..1, relative to the strongest onsets
 
 
+LEAD_SHARE = 0.4  # an onset before the music this much weaker than the loudest of the next
+LEAD_NEXT = 6  # ... few onsets is the pedal, a breath or the chair, not the first note
+
+
+def drop_lead_in(onsets: Onsets) -> Onsets:
+    """Leave out the noise a recording has before the first note.
+
+    Real recordings start with the pedal going down, a breath or the bench creaking; the
+    matching would rather start the piece on that than pay for the wait (Bach's C major
+    prelude on MAESTRO: the first anchor at 0.26 s, the first note at 1.03 s). Such onsets are
+    much weaker than the music right after them; a quiet opening is weak like its neighbours."""
+    i = 0
+    while i < len(onsets.times) - 1 and onsets.strength[i] < LEAD_SHARE * float(
+        onsets.strength[i + 1 : i + 1 + LEAD_NEXT].max()
+    ):
+        i += 1
+    return Onsets(onsets.times[i:], onsets.strength[i:])
+
+
 def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
     """Note attacks as peaks of the positive spectral flux."""
     if len(y) < N_FFT * 2:
@@ -190,6 +209,10 @@ def _guide_cost(t: float, guide: np.ndarray | None, i: int) -> float:
     return max(abs(t - guide[i]) - GUIDE_FREE, 0.0) / GUIDE_SIGMA
 
 
+START_SKIP_COST = 20.0  # per attack left out before the first one matched: real recordings
+# often open slower than the rest, and starting a few attacks in used to be the cheap way out
+
+
 def _viterbi(
     score_t: np.ndarray,
     onsets: Onsets,
@@ -210,7 +233,7 @@ def _viterbi(
         else:
             js = range(*_band(times, guide, i))
         for j in js:
-            cost = i * SKIP_COST - 0.5 * onsets.strength[j]
+            cost = i * START_SKIP_COST - 0.5 * onsets.strength[j]
             if guide is None:
                 cost += 0.5 * (times[j] - first) / SIGMA * 0.1
             else:
@@ -641,7 +664,7 @@ def suggest_anchors(
     """Anchors that make the score follow the recording; see the module docstring."""
     y = decode_mono(audio) if not isinstance(audio, np.ndarray) else audio
     duration = audio_duration or len(y) / SR
-    onsets = detect_onsets(y)
+    onsets = drop_lead_in(detect_onsets(y))
 
     labelled: list[tuple[float, int, int]] = []  # (score time, measure, note)
     for m, times in enumerate(_attack_times(score), start=1):
@@ -669,6 +692,10 @@ def suggest_anchors(
     if len(path) < MIN_COVER * len(score_t) and guide is not None:
         method = "chroma"
         path = [Match(float(s), float(a), k) for k, (s, a) in enumerate(zip(score_t, guide))]
+        if len(onsets.times) and path[0].audio_t < onsets.times[0] - FINAL_GAP:
+            # the chroma path can start in the noise before the music: start on the first note
+            first = float(onsets.times[0])
+            path = [Match(path[0].score_t, first, 0)] + [p for p in path[1:] if p.audio_t > first]
         near = [np.min(np.abs(onsets.times - a)) for a in guide] if len(onsets.times) else []
         matched = int(sum(d < 0.08 for d in near))
     if len(path) < 2:

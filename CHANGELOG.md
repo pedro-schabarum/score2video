@@ -11,6 +11,12 @@
   instead. The final chord is now the last onset near the end where the sound gets louder. On 46
   MAESTRO piano recordings, scored with ASAP: last attack within 50 ms in 40 (was 12), more than
   1 s off in 6 (was 16). The rest of each piece is unchanged.
+- `sync` / `--auto-sync` starts on the first note. Recordings open with the pedal, a breath or
+  the bench, and often slower than the rest of the piece; the matching started on that noise or
+  a few attacks into the score, putting the first notes up to a second off. Weak onsets before
+  the music are now left out, and starting after the first attack costs far more. On MAESTRO:
+  first attack within 50 ms in 13 of 13 openings that went wrong, and 18 of 22 (was 15) on a
+  sample not used to tune it; the rest of each piece is unchanged.
 
 ## 0.4.0 (2026-12-18)
 
