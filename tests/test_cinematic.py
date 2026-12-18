@@ -268,3 +268,41 @@ def test_long_titles_shrink_to_fit_the_frame():
     _, _, alpha = _text_layer(size, "A Very Long Title For A Narrow Frame", "", "", k=0.0)
     cols = np.where(alpha[..., 0].max(axis=0) > 0.05)[0]
     assert cols[0] > 0.04 * size[0] and cols[-1] < 0.96 * size[0]
+
+
+REST_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction><direction-type><words>Lento</words></direction-type><sound tempo="60"/></direction>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+    <measure number="2">
+      <note><rest measure="yes"/><duration>4</duration></note>
+    </measure>
+    <measure number="3">
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+
+
+def test_a_rest_appears_at_its_own_time_not_with_the_note_before(tmp_path):
+    path = tmp_path / "rest.musicxml"
+    path.write_text(REST_XML, encoding="utf-8")
+    sc = load_score(path, width=SIZE[0], height=SIZE[1], scale=60, systems_per_page=1)
+    r = CinematicRenderer(sc, size=SIZE)
+    rests = r.screens[0].rests
+    assert rests and all(abs(t - 4.0) < 1e-6 for *_, t in rests)  # measure 2 starts at 4 s
+    x, y, crop, _ = rests[0]
+    s = r.screens[0]
+    bg = np.zeros((s.y1 - s.y0, SIZE[0], 3), np.uint8)
+    h, w = crop.shape
+    before = r._band(bg.copy(), s, 3.9)[y : y + h, x : x + w]
+    after = r._band(bg.copy(), s, 5.5)[y : y + h, x : x + w]
+    ink = crop > 128
+    assert before[ink].mean() < 60 < after[ink].mean()

@@ -30,6 +30,7 @@ class Score:
     measure_ids: list[str] = field(default_factory=list)  # playback order, 1 entry per measure
     duration: float = 0.0  # seconds
     notes: list[tuple[float, float, int]] = field(default_factory=list)  # (start s, length s, MIDI)
+    rest_times: dict[str, float] = field(default_factory=dict)  # rest id -> start, seconds
 
 
 def _engrave(
@@ -100,6 +101,7 @@ def load_score(
 
     events: list[Event] = []
     measure_ids: list[str] = []
+    rest_times: dict[str, float] = {}
     duration = 0.0
     for item in tk.renderToTimemap({"includeMeasures": True, "includeRests": True}):
         t = item["tstamp"] / 1000.0
@@ -107,6 +109,8 @@ def load_score(
         measure_id = item.get("measureOn")
         if measure_id:
             measure_ids.append(measure_id)
+        for rest in item.get("restsOn", ()):
+            rest_times[rest] = t
         on = tuple(item.get("on", ()))
         if on or measure_id:
             events.append(Event(t=t, on=on, measure_id=measure_id))
@@ -119,7 +123,12 @@ def load_score(
                 notes.append((ev.t, midi.get("duration", 0) / 1000.0, int(midi["pitch"])))
 
     return Score(
-        pages=pages, events=events, measure_ids=measure_ids, duration=duration, notes=notes
+        pages=pages,
+        events=events,
+        measure_ids=measure_ids,
+        duration=duration,
+        notes=notes,
+        rest_times=rest_times,
     )
 
 

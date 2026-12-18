@@ -136,7 +136,8 @@ def test_eighths_are_beamed_by_half_measure(tmp_path):
     assert beams == ["begin", "continue", "continue", "end"] * 2
 
 
-def test_rests_are_drawn_with_the_staves_not_lit():
+def test_rests_get_a_layer_of_their_own():
+    """Rests are revealed on their own start time, so they are kept apart from the notes."""
     from score2video.cinematic import split_svg
 
     svg = (
@@ -144,9 +145,11 @@ def test_rests_are_drawn_with_the_staves_not_lit():
         '<g class="staff"><path d="M0 0"/><g class="layer"><g class="note" id="n"><path d="M1 1"/>'
         '</g><g class="rest" id="r"><path d="M2 2"/></g></g></g></g></g></svg>'
     )
-    static, ink = split_svg(svg)
-    assert 'id="r"' in static and 'id="r"' not in ink
-    assert 'id="n"' in ink and 'id="n"' not in static
+    static, ink, rests = split_svg(svg, rests_apart=True)
+    assert 'id="r"' in rests and 'id="r"' not in ink and 'id="r"' not in static
+    assert 'id="n"' in ink and 'id="n"' not in rests
+    _, ink_with_rests = split_svg(svg)
+    assert 'id="r"' in ink_with_rests
 
 
 def test_beamed_chords_keep_every_attack(tmp_path):

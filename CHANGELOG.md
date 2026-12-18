@@ -18,8 +18,8 @@
     `condense: encoded`; other scores are unaffected).
   - Eighths and shorter are beamed (two beats in 2/4 and 4/4, a dotted quarter in compound
     time, one beat otherwise).
-- Cinematic style: rests are drawn with the staves (clefs, bar lines) and no longer light up or
-  flicker before their measure is played.
+- Cinematic style: each rest is revealed at its own start (from the timemap), like a note;
+  before, it took the time of the nearest note and could show early and flicker under the wipe.
 - `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
   soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
   then pulled onto the onsets that are heard.

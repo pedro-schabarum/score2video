@@ -20,7 +20,7 @@ import copy
 import dataclasses
 import io
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -41,20 +41,9 @@ WARM = np.array((255, 196, 120), np.float32)  # a note that has just sounded
 HOT = np.array((255, 244, 214), np.float32)  # flash at the very start of a note (--glow > 1)
 LIGHT = np.array((246, 232, 200), np.float32)  # golden light that follows the music
 
-# rests stay with the staves: they never "sound", so they never light up or glow
-STATIC_CLASSES = {
-    "clef",
-    "keySig",
-    "meterSig",
-    "barLine",
-    "grpSym",
-    "mNum",
-    "label",
-    "labelAbbr",
-    "rest",
-    "mRest",
-    "multiRest",
-}
+STATIC_CLASSES = {"clef", "keySig", "meterSig", "barLine", "grpSym", "mNum", "label", "labelAbbr"}
+# rests are revealed on their own clock (their place in the timemap), not with the nearest note
+REST_CLASSES = {"rest", "mRest", "multiRest"}
 STRUCTURE_CLASSES = {"page-margin", "system", "measure", "staff", "layer"}
 DROPPED_CLASSES = {"pgHead", "pgFoot"}
 
@@ -97,31 +86,35 @@ def _kind(el: ET.Element, parent: ET.Element) -> str:
         return "both"
     if tag == "g" and classes & STATIC_CLASSES:
         return "static"
+    if tag == "g" and classes & REST_CLASSES:
+        return "rest"
     if tag == "path" and "staff" in set(parent.get("class", "").split()):
         return "static"  # the five staff lines are direct children of the staff group
     return "ink"
 
 
-def _prune(el: ET.Element, keep: str) -> None:
+def _prune(el: ET.Element, keep: set[str]) -> None:
     for child in list(el):
         kind = _kind(child, el)
         if kind == "both":
             if child.tag.replace(SVG, "") not in {"defs", "style", "desc", "title"}:
                 _prune(child, keep)  # defs hold the glyph symbols for both layers: leave whole
-        elif kind != keep:
+        elif kind not in keep:
             el.remove(child)
 
 
-def split_svg(svg: str) -> tuple[str, str]:
-    """Split a Verovio page into (static layer, ink layer), both drawn in white."""
+def split_svg(svg: str, rests_apart: bool = False) -> tuple[str, ...]:
+    """Split a Verovio page into (static layer, ink layer), both drawn in white; with
+    `rests_apart`, (static, ink without rests, rests)."""
     svg = _plain_unicode_glyphs(svg).replace('color="black"', 'color="white" fill="white"', 1)
     root = ET.fromstring(svg)
+    layers = [{"static"}, {"ink"}, {"rest"}] if rests_apart else [{"static"}, {"ink", "rest"}]
     out = []
-    for keep in ("static", "ink"):
+    for keep in layers:
         layer = copy.deepcopy(root)
         _prune(layer, keep)
         out.append(ET.tostring(layer, encoding="unicode"))
-    return out[0], out[1]
+    return tuple(out)
 
 
 def _header_svg(static_svg: str) -> tuple[str, str]:
@@ -184,6 +177,7 @@ class _Screen:
     taper: np.ndarray  # (h,) vertical falloff of the travelling light
     first_t: float
     dy: int = 0  # rows the engraving was moved down to centre it
+    rests: list = field(default_factory=list)  # (x0, y0, rest glyph coverage, time) each
     static_a: np.ndarray | None = None  # staves at their opacity, uint8
     full_a: np.ndarray | None = None  # staves + all notes, uint8
     ice_img: np.ndarray | None = None  # solid ice-white band, uint8
@@ -199,12 +193,14 @@ def _build_screen(
     glow_gain: float = 1.0,
 ) -> _Screen:
     width, height = size
-    static_svg, ink_svg = split_svg(svg)
+    static_svg, ink_svg, rest_svg = split_svg(svg, rests_apart=True)
     static, ink = _coverage(static_svg, size), _coverage(ink_svg, size)
+    rest_ink = _coverage(rest_svg, size)
 
-    rows = np.where(np.maximum(static, ink).max(axis=1) > 20)[0]
+    rows = np.where(np.maximum(np.maximum(static, ink), rest_ink).max(axis=1) > 20)[0]
     dy = round(height * centre - (rows[0] + rows[-1]) / 2) if len(rows) else 0
     static, ink = _shift_rows(static, dy), _shift_rows(ink, dy)
+    rest_ink = _shift_rows(rest_ink, dy)
     radius = max(height / 130, 4) * glow_gain**0.5  # blur of the glow around each note
     margin = int(radius * 3) + 2
     pad = max(24, margin + 4)  # room above and below the ink for its glow, so it is never cut
@@ -249,6 +245,7 @@ def _build_screen(
             continue
         blurred = np.array(Image.fromarray(crop).filter(ImageFilter.GaussianBlur(radius=radius)))
         halos.append((x0, np.clip(blurred.astype(np.float32) * 2.2, 0, 255).astype(np.uint8), t_i))
+    rests = _rest_glyphs(rest_ink[y0:y1], layout, timeline, xs, ts)
     h = y1 - y0
     return _Screen(
         y0=y0,
@@ -263,7 +260,45 @@ def _build_screen(
         taper=np.sin(np.linspace(0.0, np.pi, h)) ** 0.6,
         first_t=ts[0],
         dy=dy,
+        rests=rests,
     )
+
+
+def _rest_glyphs(band_rests: np.ndarray, layout: PageLayout, timeline: Timeline, xs, ts) -> list:
+    """Each rest drawn on this band as (x0, y0, coverage crop, start time).
+
+    The glyphs are found as connected blobs and matched, by x, to the rests the layout located;
+    the time is that rest's own start in the timemap. A blob that matches no located rest takes
+    the time of the note at its left, as before."""
+    if not band_rests.any():
+        return []
+    located = sorted(
+        (x, timeline.rest_times[rid])
+        for rid, (x, *_rest) in layout.elements.items()
+        if rid in timeline.rest_times
+    )
+    rx = np.array([x for x, _ in located])
+    rt = np.array([t for _, t in located])
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (band_rests > 20).astype(np.uint8), connectivity=8
+    )
+    out = []
+    for k in range(1, count):
+        x, y, w, h = (int(v) for v in stats[k, :4])
+        mid = x + w / 2
+        if len(rx):
+            j = int(np.argmin(np.abs(rx - mid)))
+            near = abs(rx[j] - mid) <= max(w, 40)
+        else:
+            near = False
+        if near:
+            t = float(rt[j])
+        else:
+            i = max(int(np.searchsorted(xs, mid)) - 1, 0)
+            t = float(ts[i]) if len(ts) else 0.0
+        crop = np.where(labels[y : y + h, x : x + w] == k, band_rests[y : y + h, x : x + w], 0)
+        out.append((x, y, crop.astype(np.uint8), t))
+    return out
 
 
 # ---------------------------------------------------------------- background and text
@@ -569,6 +604,27 @@ class CinematicRenderer:
             self._add_float(
                 band, settled, shown, lambda seg: seg + (colour[None] - seg) * cover[..., None]
             )
+
+        # rests: each appears whole at its own start, warm at first like a note, then settles
+        for rx, ry, crop, rt in s.rests:
+            age = t - rt
+            if age < 0:
+                if self.ahead > 0 and age > -self.ahead:  # coming soon, dimmed like the notes
+                    level = np.clip((age + self.ahead) / AHEAD_FADE, 0, 1) * AHEAD
+                    colour, cover_k = ICE, level
+                else:
+                    continue
+            else:
+                cover_k = min(age / POP_FADE, 1.0)
+                warmth = max(1 - age / self.settle, 0.0) ** 1.5
+                colour = ICE + (WARM - ICE) * warmth
+            h, w = crop.shape
+            x1r = min(rx + w, width)
+            cover = crop[:, : x1r - rx].astype(np.float32) / 255 * cover_k
+            seg = band[ry : ry + h, rx:x1r].astype(np.float32)
+            band[ry : ry + h, rx:x1r] = np.clip(
+                seg + (colour[None, None] - seg) * cover[..., None], 0, 255
+            ).astype(np.uint8)
 
         # halos: one per note, drawn whole over everything (never cut by the reveal)
         for gx, garr, gt in s.halos:

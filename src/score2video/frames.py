@@ -69,6 +69,7 @@ class Timeline:
             raise ValueError("no notes could be located in the engraved score")
         self.keys = keys
         self._times = [k.t for k in keys]
+        self.rest_times = score.rest_times  # rests keep their own start time
 
     def at(self, score_time: float) -> tuple[Key, float]:
         """Return (key the cursor is on, interpolated x)."""

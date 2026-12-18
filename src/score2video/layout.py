@@ -69,7 +69,7 @@ def parse_page(svg: str) -> PageLayout:
 
             for el in measure.iter(f"{SVG}g"):
                 cls = _classes(el)
-                if cls & {"note", "rest"} and el.get("id"):
+                if cls & {"note", "rest", "mRest"} and el.get("id"):
                     use = next(el.iter(f"{SVG}use"), None)
                     if use is None:
                         continue
