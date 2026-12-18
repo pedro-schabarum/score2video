@@ -103,8 +103,9 @@ def _sync(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     lo, hi = result.rate_spread
+    first = result.anchors[0]
     print(
-        f"lead-in {result.median_offset:.2f} s; largest drift from the written tempo "
+        f"first note at {first.time:.2f} s (m. {first.measure}); largest drift from the written tempo "
         f"{result.max_drift:.2f} s; local tempo {lo:.2f}x to {hi:.2f}x",
         file=sys.stderr,
     )

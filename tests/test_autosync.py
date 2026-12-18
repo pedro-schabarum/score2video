@@ -231,3 +231,22 @@ def test_sync_starts_on_the_first_note_not_on_the_noise_before_it(score):
     result = suggest_anchors(score, audio)
     fitted = build_warp(score, anchors=result.anchors)
     assert abs(fitted.to_audio(attacks[0]) - times[0]) < 0.05
+
+
+def test_sync_command_reports_when_the_first_note_comes(score, tmp_path, capsys):
+    # it used to print the median offset over the opening as "lead-in" (6.96 s for Bach's
+    # C major prelude on MAESTRO, whose first note is at 1.03 s)
+    from score2video import cli
+
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    y = _tones(2.4 + 1.6 * attacks, 2.4 + 1.6 * attacks[-1] + 2)
+    wav = tmp_path / "a.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(y, -1, 1) * 32767).astype(np.int16).tobytes())
+    assert cli.main(["sync", str(EXAMPLE), str(wav), "-o", str(tmp_path / "a.json")]) == 0
+    err = capsys.readouterr().err
+    assert "first note at 2.40 s (m. 1)" in err
+    assert "lead-in" not in err

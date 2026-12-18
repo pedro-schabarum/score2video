@@ -17,6 +17,8 @@
   the music are now left out, and starting after the first attack costs far more. On MAESTRO:
   first attack within 50 ms in 13 of 13 openings that went wrong, and 18 of 22 (was 15) on a
   sample not used to tune it; the rest of each piece is unchanged.
+- `sync` reports when the first note comes ("first note at 1.03 s (m. 1)"). It used to print the
+  median offset over the opening as "lead-in", which said 6.96 s for a piece starting at 1.03 s.
 
 ## 0.4.0 (2026-12-18)
 
