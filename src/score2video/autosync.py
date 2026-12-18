@@ -9,10 +9,16 @@ No machine learning, only signal processing:
 3. `suggest_anchors` keeps only the pairs that the interpolation of their neighbours cannot
    reproduce within a tolerance, so a steady passage needs two anchors and a ritardando many.
 
-When too few attacks can be heard for that (legato strings, a soft orchestral recording), the
-fallback `chroma_path` aligns pitch content instead: chroma of the audio against chroma of the
-score, by dynamic time warping. Chroma alone is too coarse (it is off by ~0.15 s), so the path
-is median-smoothed and then pulled onto the onsets that can be heard.
+`chroma_path` aligns pitch content: chroma of the audio against chroma of the score, by dynamic
+time warping. It knows roughly where the music is but is coarse (off by ~0.15 s), so it is
+median-smoothed and pulled onto the onsets that can be heard. It serves twice:
+
+- as a check and a guide. The tempo-only match is kept when chroma confirms it (a steady piece,
+  where it is the most precise). When it got lost (rubato: the next attack comes earlier or later
+  than any smooth tempo predicts), the match is redone inside a band around the chroma path, where
+  it may drop the tempo prediction and pick up again where chroma says;
+- as the answer, when too few attacks can be heard even for that (legato strings, a soft
+  orchestral recording).
 """
 
 from __future__ import annotations
@@ -140,6 +146,13 @@ HOLD_COST = 7.0  # a held note (fermata, breath): the next attack comes late, by
 MAX_HOLD = 8.0  # seconds of extra waiting that a hold may add
 MIN_COVER = 0.5  # below this share of attacks matched, fall back to chroma alignment
 BEAM = 200  # candidate onsets kept per score attack; keeps long pieces linear in time
+GUIDE_WIN = 1.5  # seconds around the chroma guide where an onset may match
+GUIDE_FREE = 0.15  # the guide's own error: deviations up to this cost nothing
+GUIDE_SIGMA = 0.1  # beyond that, each 0.1 s away from the guide costs like 50 ms of misplacement
+RESYNC_COST = 6.0  # leave the tempo prediction and pick up again where the guide says
+TRUST_COVER = 0.9  # the tempo-only path is kept if it matches this share of the attacks...
+TRUST_NEAR = 0.95  # ...and this share of its matches lies within GUIDE_WIN of the guide
+GUIDE_MIN_SIMILARITY = 0.65  # below this the recording does not sound like the score's chroma
 
 
 @dataclass(frozen=True)
@@ -156,20 +169,50 @@ def _prune(cands: dict) -> dict:
     return dict(sorted(cands.items(), key=lambda kv: kv[1][0])[:BEAM])
 
 
+def _band(times: np.ndarray, guide: np.ndarray | None, i: int) -> tuple[int, int]:
+    """Onsets that the chroma guide allows for score attack `i` (all of them without a guide)."""
+    if guide is None:
+        return 0, len(times)
+    lo, hi = np.searchsorted(times, [guide[i] - GUIDE_WIN, guide[i] + GUIDE_WIN])
+    return int(lo), int(hi)
+
+
+def _guide_cost(t: float, guide: np.ndarray | None, i: int) -> float:
+    if guide is None:
+        return 0.0
+    return max(abs(t - guide[i]) - GUIDE_FREE, 0.0) / GUIDE_SIGMA
+
+
 def _viterbi(
-    score_t: np.ndarray, onsets: Onsets, rate0: float, lead: float
+    score_t: np.ndarray,
+    onsets: Onsets,
+    rate0: float,
+    lead: float,
+    guide: np.ndarray | None = None,
 ) -> tuple[float, list[Match]]:
+    """With a `guide` (rough audio time of every attack, from chroma) the search stays near it
+    and may drop the tempo prediction to pick up again where the guide says: that is what lets
+    it survive rubato, where the next attack can come earlier or later than any smooth tempo."""
     n, times = len(score_t), onsets.times
     # states[i]: {onset j: (cost, previous (i, j) or None, rate)}
     states: list[dict[int, tuple[float, tuple[int, int] | None, float]]] = [{} for _ in range(n)]
     first = float(times[0]) if len(times) else 0.0
     for i in range(min(MAX_SKIP + 1, n)):
-        for j in np.where(times < first + lead + score_t[i] * rate0 + 1.0)[0]:
-            cost = i * SKIP_COST + 0.5 * (times[j] - first) / SIGMA * 0.1 - 0.5 * onsets.strength[j]
+        if guide is None:
+            js = np.where(times < first + lead + score_t[i] * rate0 + 1.0)[0]
+        else:
+            js = range(*_band(times, guide, i))
+        for j in js:
+            cost = i * SKIP_COST - 0.5 * onsets.strength[j]
+            if guide is None:
+                cost += 0.5 * (times[j] - first) / SIGMA * 0.1
+            else:
+                cost += _guide_cost(times[j], guide, i)
             states[i][int(j)] = (cost, None, rate0)
     states[0] = _prune(states[0])
 
     for i in range(1, n):
+        g_lo, g_hi = _band(times, guide, i)
         for back in range(1, MAX_SKIP + 2):
             p = i - back
             if p < 0:
@@ -178,8 +221,8 @@ def _viterbi(
             for jp, (cost_p, _, rate) in states[p].items():
                 pred = times[jp] + ds * rate
                 lo, hi = np.searchsorted(times, [pred - WINDOW, pred + WINDOW])
-                for j in range(max(lo, jp + 1), hi):
-                    dev = abs(times[j] - pred) / SIGMA
+                for j in range(max(lo, jp + 1, g_lo), min(hi, g_hi)):
+                    dev = abs(times[j] - pred) / SIGMA + _guide_cost(times[j], guide, i)
                     cost = cost_p + dev + (back - 1) * SKIP_COST - 0.5 * onsets.strength[j]
                     cur = states[i].get(j)
                     if cur is None or cost < cur[0]:
@@ -188,12 +231,24 @@ def _viterbi(
                         new_rate = float(np.clip(rate + weight * (observed - rate), 0.4, 2.5))
                         states[i][j] = (cost, (p, jp), new_rate)
                 if back == 1:  # held: the next attack is later than any tempo could explain
-                    end = np.searchsorted(times, pred + MAX_HOLD)
-                    for j in range(max(hi, jp + 1), end):
+                    end = min(int(np.searchsorted(times, pred + MAX_HOLD)), g_hi)
+                    for j in range(max(hi, jp + 1, g_lo), end):
                         cost = cost_p + HOLD_COST - 0.5 * onsets.strength[j]
+                        cost += _guide_cost(times[j], guide, i)
                         cur = states[i].get(j)
                         if cur is None or cost < cur[0]:
                             states[i][j] = (cost, (p, jp), rate)  # the tempo is not changed by it
+            if guide is not None and back == 1 and states[p]:
+                # resync from the cheapest state: any onset near the guide, tempo from the guide
+                jp, (cost_p, _, rate) = min(states[p].items(), key=lambda kv: kv[1][0])
+                ds = max(score_t[i] - score_t[p], 1e-3)
+                g_rate = float(np.clip((guide[i] - guide[p]) / ds, 0.4, 2.5))
+                for j in range(max(g_lo, jp + 1), g_hi):
+                    cost = cost_p + RESYNC_COST + _guide_cost(times[j], guide, i)
+                    cost -= 0.5 * onsets.strength[j]
+                    cur = states[i].get(j)
+                    if cur is None or cost < cur[0]:
+                        states[i][j] = (cost, (p, jp), g_rate)
         states[i] = _prune(states[i])
 
     best: tuple[float, int, int] | None = None
@@ -221,14 +276,15 @@ def match(
     *,
     rates: tuple[float, ...] = (1.0,),
     lead: float = 5.0,
+    guide: np.ndarray | None = None,
 ) -> list[Match]:
     """Best pairing of score attacks with onsets, trying each starting tempo ratio
-    (audio seconds per score second) and keeping the cheapest."""
+    (audio seconds per score second) and keeping the cheapest. `guide`: see `_viterbi`."""
     if len(score_t) < 2 or len(onsets.times) < 2:
         return []
     best_cost, best = float("inf"), []
     for rate in rates:
-        cost, path = _viterbi(score_t, onsets, rate, lead)
+        cost, path = _viterbi(score_t, onsets, rate, lead, guide)
         # fewer unmatched attacks is better even if the raw cost is similar
         cost -= 0.5 * len(path)
         if path and cost < best_cost:
@@ -254,6 +310,36 @@ def _simplify(points: list[Match], tol: float) -> list[Match]:
     left = _simplify(points[: k + 1], tol)
     right = _simplify(points[k:], tol)
     return left[:-1] + right
+
+
+def _trusted(path: list[Match], guide: np.ndarray, total: int) -> bool:
+    """Is the tempo-only path right? In a steady piece it is more precise than the guided one
+    (the guide can sit a whole note off in an even arpeggio); in rubato it gets lost by seconds,
+    and chroma shows it."""
+    if len(path) < TRUST_COVER * total:
+        return False
+    off = np.array([abs(p.audio_t - guide[p.index]) for p in path])
+    return float(np.mean(off < GUIDE_WIN)) >= TRUST_NEAR
+
+
+MIN_GAP = 0.002  # seconds between anchors, so they stay apart after rounding to milliseconds
+
+
+def _increasing(points: list[Match]) -> list[Match]:
+    """Drop anchors that do not move forward in both score and audio time.
+
+    A chroma path can hold still for a moment (two attacks on one audio time), and a score whose
+    timemap goes backwards (a broken import) gives attacks out of order; either would make the
+    time warp refuse the anchors. Rounded to the millisecond, as they are saved."""
+    out: list[Match] = []
+    for p in points:
+        if out and (
+            p.score_t <= out[-1].score_t
+            or round(p.audio_t, 3) < round(out[-1].audio_t, 3) + MIN_GAP
+        ):
+            continue
+        out.append(p)
+    return out
 
 
 # ------------------------------------------------------------------ chroma fallback
@@ -347,8 +433,12 @@ def _running_median(x: np.ndarray, k: int) -> np.ndarray:
     return np.median(np.lib.stride_tricks.sliding_window_view(padded, k), axis=1)
 
 
-def chroma_path(score: Score, y: np.ndarray, onsets: Onsets, attacks: np.ndarray) -> np.ndarray:
-    """Audio time of every score attack (sorted score times), from pitch content and onsets."""
+def chroma_path(
+    score: Score, y: np.ndarray, onsets: Onsets, attacks: np.ndarray, *, quality: bool = False
+):
+    """Audio time of every score attack (sorted score times), from pitch content and onsets.
+    With `quality`, also the mean chroma similarity along the path (1 = identical pitch content,
+    ~0.5 or less = the recording does not sound like this score)."""
     a_t, a_c = _audio_chroma(y)
     s_t, s_c = _score_chroma(score.notes, score.duration)
     cost = 1 - _unit(s_c) @ _unit(a_c).T
@@ -357,6 +447,8 @@ def chroma_path(score: Score, y: np.ndarray, onsets: Onsets, attacks: np.ndarray
     silent_a = level < 1e-3 * max(float(level.max()), 1e-9)
     cost[np.ix_(silent_s, silent_a)] = 0  # silence matches silence
     path = _dtw(cost.astype(np.float32), free_start=int(5 / CHROMA_HOP))
+    sounding = [(i, j) for i, j in path if not silent_s[i] and not silent_a[j]]
+    similarity = float(np.mean([1 - cost[i, j] for i, j in sounding])) if sounding else 0.0
     ps = s_t[[i for i, _ in path]]
     pa = a_t[[j for _, j in path]]
     at = np.interp(attacks, ps, pa)
@@ -382,7 +474,8 @@ def chroma_path(score: Score, y: np.ndarray, onsets: Onsets, attacks: np.ndarray
             ]
         )
         at = at + corr
-    return np.maximum.accumulate(at + np.arange(len(at)) * 1e-6)  # strictly increasing
+    at = np.maximum.accumulate(at)  # never backwards; equal times are dropped as anchors
+    return (at, similarity) if quality else at
 
 
 @dataclass
@@ -419,21 +512,28 @@ def suggest_anchors(
     if rates is None:
         ratio = duration / max(score.duration, 1e-9)
         rates = tuple(sorted({1.0, round(ratio, 3), 0.8, 1.25}))
-    path = match(score_t, onsets, rates=rates)
-    method = "onsets"
     audible = len(y) >= 0.3 * SR * score.duration and float(np.abs(y).max()) > 1e-4
-    if len(path) < MIN_COVER * len(score_t) and score.notes and audible:
+    guide, similarity = None, 0.0
+    if score.notes and audible and len(score_t) >= 2:
+        # chroma knows roughly where the music is; the onsets then say exactly when
+        guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
+    path = match(score_t, onsets, rates=rates)
+    reliable = guide is not None and similarity >= GUIDE_MIN_SIMILARITY
+    if reliable and not _trusted(path, guide, len(score_t)):
+        # the tempo alone got lost (rubato): follow the guide instead
+        path = match(score_t, onsets, rates=rates, guide=guide)
+    method = "onsets"
+    if len(path) < MIN_COVER * len(score_t) and guide is not None:
         method = "chroma"
-        audio_at = chroma_path(score, y, onsets, score_t)
-        path = [Match(float(s), float(a), k) for k, (s, a) in enumerate(zip(score_t, audio_at))]
-        near = [np.min(np.abs(onsets.times - a)) for a in audio_at] if len(onsets.times) else []
+        path = [Match(float(s), float(a), k) for k, (s, a) in enumerate(zip(score_t, guide))]
+        near = [np.min(np.abs(onsets.times - a)) for a in guide] if len(onsets.times) else []
         matched = int(sum(d < 0.08 for d in near))
     else:
         matched = len(path)
     if len(path) < 2:
         raise ValueError("could not match the audio to the score (too few onsets found)")
 
-    kept = _simplify(path, tolerance)
+    kept = _increasing(_simplify(path, tolerance))
     anchors = [Anchor(p.audio_t, labelled[p.index][1], labelled[p.index][2]) for p in kept]
     s = np.array([p.score_t for p in path])
     a = np.array([p.audio_t for p in path])

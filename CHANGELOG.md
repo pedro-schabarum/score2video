@@ -23,6 +23,16 @@
 - `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
   soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
   then pulled onto the onsets that are heard.
+- `sync` / `--auto-sync` follows rubato. The chroma alignment now also checks the attack
+  matching: where the tempo alone lost its place (the next attack earlier or later than a smooth
+  tempo predicts), the matching is redone near the chroma path and may pick up again where it
+  says. Steady pieces keep the tempo-only result, which is the more precise one there; a
+  recording whose chroma does not resemble the score gets no say from it. On ASAP piano
+  performances (rendered with FluidSynth) the median error on beats went from tens of seconds to
+  15–35 ms in Chopin (op. 10 n.º 3, Berceuse), and stays at 11 ms on the Bach C major prelude.
+- Fix: anchors from the chroma path could tie once saved to milliseconds (or cross, when the
+  score's timemap runs backwards), and the warp refused them ("anchors must be strictly
+  increasing"). Such anchors are now dropped.
 
 ## 0.3.0 (2026-12-17)
 
