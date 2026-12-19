@@ -13,11 +13,18 @@
   See [CHANGELOG](../CHANGELOG.md).
 - **v0.3** — scrolling layouts (`--layout scroll|slide`), `--ahead`, vertical video
   (`--layout stack`, `--from`/`--to` excerpts).
+- **v0.4** — sync that follows rubato: chroma DTW as a guide for the onset matching, onset chroma,
+  chroma fallback for orchestral audio where few attacks can be heard.
+- **v0.5** — sync measured on real recordings (MAESTRO piano with the ASAP annotations, Bach10
+  chorales): waits for the final chord after a ritardando, starts on the first note instead of
+  the noise before it, survives up to ten unheard attacks in a row; a sync report page
+  (`<score>.sync.html`); a warning when Verovio's timemap goes backwards.
 
 ## 1. Close what is open
 
-- Test `sync` on recordings of human performances (public recordings, DAW renders with pedal and
-  room noise); tune the onset detector for sustained pedal and noise if needed.
+- ~~Test `sync` on recordings of human performances~~ done in v0.5 (MAESTRO, Bach10). What is left
+  goes to the anchor editor: pieces where only about half the attacks are matched (Chopin
+  op. 10 no. 12, Rachmaninoff op. 32 no. 5), the Bach10 fermatas where the chroma guide lags.
 - Fine-tune the closing card.
 - Validate `--jobs` on Windows.
 
@@ -25,8 +32,7 @@
 
 - ~~Scrolling layout~~ done: `--layout scroll` and `--layout slide`.
 - ~~Vertical video~~ done: `--layout stack`, `--from`/`--to` excerpts.
-- **Sync report**: a picture of the waveform with detected onsets, matched attacks and anchors,
-  so a bad match is found without watching the whole video.
+- ~~Sync report~~ done: `sync` writes `<score>.sync.html` with the stretches worth checking.
 - Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.
 
 ## 3. Orchestral scores
@@ -39,7 +45,10 @@
 ## 4. Anchor editor
 
 - A simple web page to drag anchors over the waveform and save `anchors.json`: automatic sync
-  suggests, the user corrects.
+  suggests, the user corrects (starting from the stretches the report lists).
+- Before serving it: a two-pass chroma DTW (coarse path, then fine frames in a band around it), so
+  memory grows with the duration instead of its square; a faster Viterbi loop (`MAX_SKIP = 10`
+  takes ~30 s a piece).
 
 ## 5. Job service (queue + workers)
 

@@ -78,15 +78,26 @@ score2video sync partitura.musicxml gravacao.mp3 -o anchors.json    # gera e per
 score2video render partitura.musicxml gravacao.mp3 --auto-sync      # ou acha os anchors ao renderizar
 ```
 
-O `sync` mostra quantos ataques casaram, a entrada e o maior desvio do andamento escrito, e avisa se
-muitos ficaram sem par. Só ficam os anchors que os demais não reproduzem dentro de `--tolerance`
+O `sync` mostra quantos ataques casaram, quando vem a primeira nota e o maior desvio do andamento
+escrito, e avisa se muitos ficaram sem par. Também grava uma página de relatório,
+`partitura.sync.html` (`--report CAMINHO`, `--no-report`): um gráfico de quanto cada ataque fica
+adiantado ou atrasado em relação a um andamento constante (ouvido ou não), a velocidade contra o
+andamento escrito e a lista dos trechos que valem conferir, cada um com o tempo para olhar com
+`render --preview`. Em 46 gravações de piano do MAESTRO esses trechos cobriram 14% do tempo e
+concentraram os erros (mediana de 201 ms dentro deles, 16 ms fora). Só ficam os anchors que os demais não reproduzem dentro de `--tolerance`
 (30 ms). Acompanha ritardando gradual, acorde final segurado e fermata no meio da peça (quando o próximo
 ataque vem segundos depois). No *Flammen* (áudio do MuseScore, com *morendo*) o resultado ficou a
 até ~55 ms dos anchors medidos na mão, quase sempre 25 ms depois, que é onde a nota do piano
 realmente começa a soar. `examples/make_rubato.py` gera uma peça de teste e uma gravação tocada
 com accelerando, ritardando e fermata de 3 s, e os testes conferem que cada ataque é achado em até
-60 ms. Só foi testado com áudio sintetizado; gravações de execução humana ainda
-precisam ser testadas, então confira alguns quadros com `--preview` antes de renderizar tudo.
+60 ms.
+
+Em gravações reais a sincronia foi medida em 46 execuções de piano do MAESTRO (com o gabarito da
+ASAP: mediana de 13 ms, 83% dos tempos a menos de 100 ms) e nos corais do Bach10 (violino,
+clarinete, saxofone e fagote: mediana de 63 ms). Peças densas e com muito rubato (Chopin op. 10
+n.º 12, Rachmaninoff) ficam perto de 100 ms, e mais de dez notas seguidas que o detector não ouve
+podem fazer o casamento escorregar; o relatório aponta esses trechos, e âncoras na mão resolvem.
+Abra o relatório, ou confira alguns quadros com `--preview`, antes de renderizar a peça inteira.
 
 
 | Situação | Opção |

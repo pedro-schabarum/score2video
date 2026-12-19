@@ -127,9 +127,9 @@ chord and a fermata in the middle of the piece, where the next attack comes seco
 *Flammen* (MuseScore audio, with a *morendo*) it ends up within about 55 ms of anchors measured by
 hand, a nearly constant 25 ms later, which is where the piano sample really starts to sound.
 `examples/make_rubato.py` generates a test piece and a recording played with accelerando,
-ritardando and a 3 s fermata, and the tests check that every attack is found within 60 ms. It has been tried on synthesised
-audio only: recordings of a human performance, with noise and pedal, are the next thing to test, so
-always check a few frames with `--preview` before rendering.
+ritardando and a 3 s fermata, and the tests check that every attack is found within 60 ms. On
+real recordings see [Status and limitations](#status-and-limitations); open the report, or check a
+few frames with `--preview`, before rendering the whole piece.
 
 
 By default the cursor follows the tempo written in the score. A human performance drifts, so there
