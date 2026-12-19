@@ -3,7 +3,7 @@ import wave
 import numpy as np
 import pytest
 
-from score2video.autosync import SR, detect_onsets, match, suggest_anchors
+from score2video.autosync import SR, Onsets, detect_onsets, drop_lead_in, match, suggest_anchors
 from score2video.score import load_score
 from score2video.sync import _attack_times, build_warp
 
@@ -175,3 +175,95 @@ def test_guide_lets_the_match_recover_from_rubato():
     err = np.array([abs(p.audio_t - audio[p.index]) for p in path])
     assert np.median(err) < 0.03 and err.max() < 0.06
     assert _trusted(path, guide, len(s))
+
+
+def _thump(y, t, level=0.004, sr=SR):
+    """A soft broadband bump, like the pedal or the dampers going up."""
+    rng = np.random.default_rng(2)
+    n = int(0.15 * sr)
+    k = np.arange(n) / sr
+    a = int(t * sr)
+    y[a : a + n] += (level * rng.standard_normal(n) * np.exp(-k * 30)).astype(np.float32)
+
+
+def test_final_chord_after_a_long_ritardando_is_waited_for(score):
+    # real recordings hold back the last chord far longer than the tempo before it explains;
+    # the matching used to leave it out and the warp carried the old tempo on, seconds early
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 0.5 + 1.1 * attacks
+    times[-1] += 2.5
+    audio = _tones(times, times[-1] + 4)
+    _thump(audio, times[-1] + 1.5)  # and the pedal coming up after it
+    result = suggest_anchors(score, audio)
+    fitted = build_warp(score, anchors=result.anchors)
+    assert abs(fitted.to_audio(attacks[-1]) - times[-1]) < 0.05
+    assert abs(fitted.to_audio(attacks[-2]) - times[-2]) < 0.05
+
+
+def test_final_chord_is_not_put_on_the_pedal_after_it(score):
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 0.5 + 1.1 * attacks
+    audio = _tones(times, times[-1] + 4)
+    _thump(audio, times[-1] + 0.9)
+    _thump(audio, times[-1] + 2.2)
+    result = suggest_anchors(score, audio)
+    fitted = build_warp(score, anchors=result.anchors)
+    assert abs(fitted.to_audio(attacks[-1]) - times[-1]) < 0.05
+
+
+def test_lead_in_noise_is_dropped_but_a_quiet_opening_is_kept():
+    # Teo's Berceuse on MAESTRO: three bumps, then the first note
+    noisy = Onsets(
+        np.array([0.17, 0.24, 0.35, 1.03, 1.99]), np.array([0.24, 0.22, 0.25, 0.74, 0.3])
+    )
+    assert drop_lead_in(noisy).times[0] == 1.03
+    # a fugue opening pp: the first notes are as weak as the ones after them
+    quiet = Onsets(np.array([0.51, 1.04, 1.54, 2.09, 2.6]), np.array([0.2, 0.27, 0.23, 0.25, 0.3]))
+    assert drop_lead_in(quiet).times[0] == 0.51
+
+
+def test_sync_starts_on_the_first_note_not_on_the_noise_before_it(score):
+    # a soft bump one beat before the music (the pedal, a breath): the matching used to start
+    # the piece on it, 0.65 s early, rather than pay for waiting
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 1.5 + 1.1 * attacks
+    audio = _tones(times, times[-1] + 2) + 0.04 * _tones([times[0] - 0.66], times[-1] + 2)
+    result = suggest_anchors(score, audio)
+    fitted = build_warp(score, anchors=result.anchors)
+    assert abs(fitted.to_audio(attacks[0]) - times[0]) < 0.05
+
+
+def test_sync_command_reports_when_the_first_note_comes(score, tmp_path, capsys):
+    # it used to print the median offset over the opening as "lead-in" (6.96 s for Bach's
+    # C major prelude on MAESTRO, whose first note is at 1.03 s)
+    from score2video import cli
+
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    y = _tones(2.4 + 1.6 * attacks, 2.4 + 1.6 * attacks[-1] + 2)
+    wav = tmp_path / "a.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(y, -1, 1) * 32767).astype(np.int16).tobytes())
+    report = tmp_path / "a.sync.html"
+    args = ["sync", str(EXAMPLE), str(wav), "-o", str(tmp_path / "a.json"), "--report", str(report)]
+    assert cli.main(args) == 0
+    assert report.exists()
+    err = capsys.readouterr().err
+    assert "first note at 2.40 s (m. 1)" in err
+    assert "lead-in" not in err
+
+
+def test_a_run_of_notes_the_detector_misses_does_not_shift_the_rest(score):
+    # a soft passage or the pedal can hide several notes in a row; skipping at most three, the
+    # matching slipped by one attack from there to the end (2.6 s off with 4 missing, lost
+    # with 8)
+    attacks = np.array([t for m in _attack_times(score) for t in m])
+    times = 0.5 + 1.1 * attacks
+    keep = np.ones(len(times), bool)
+    keep[20:28] = False
+    result = suggest_anchors(score, _tones(times[keep], times[-1] + 2))
+    fitted = build_warp(score, anchors=result.anchors)
+    err = np.abs([fitted.to_audio(t) - a for t, a in zip(attacks, times)])
+    assert err.max() < 0.05

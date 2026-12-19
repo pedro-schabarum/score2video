@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from score2video.score import load_score
+from score2video.score import Event, Score, load_score, timemap_warning
 from score2video.sync import Anchor, TimeWarp, build_warp, interp, load_anchors
 
 from .conftest import EXAMPLE
@@ -74,3 +74,31 @@ def test_anchor_note_out_of_range_is_an_error():
     score = load_score(EXAMPLE)
     with pytest.raises(ValueError, match="note"):
         build_warp(score, anchors=[Anchor(1.0, 1, 9)])
+
+
+def _score_with_measure_starts(starts: list[float]) -> Score:
+    events = [Event(t=t, on=(f"n{i}",), measure_id=f"m{i}") for i, t in enumerate(starts)]
+    return Score(pages=[], events=events, measure_ids=[e.measure_id for e in events], duration=9.0)
+
+
+def test_timemap_warning_quiet_for_a_sound_score():
+    assert timemap_warning(load_score(EXAMPLE)) is None
+    assert timemap_warning(_score_with_measure_starts([0.0, 2.0, 4.0])) is None
+
+
+def test_timemap_warning_names_the_measures_that_go_back():
+    # like Chopin's Barcarolle in Verovio: measure 2 starts 26 s before measure 1
+    warning = timemap_warning(_score_with_measure_starts([30.0, 4.0, 33.0, 8.0, 8.0]))
+    assert warning is not None
+    assert "3 measure(s)" in warning
+    assert "m. 2 at 4.00 s after 30.00 s" in warning
+    assert "m. 5" in warning  # a measure that does not move forward counts too
+
+
+def test_info_prints_the_timemap_warning(monkeypatch, capsys):
+    from score2video import cli
+
+    broken = _score_with_measure_starts([30.0, 4.0])
+    monkeypatch.setattr(cli, "load_score", lambda *a, **k: broken)
+    assert cli.main(["info", "whatever.musicxml"]) == 0
+    assert "warning: the score's timemap goes backwards" in capsys.readouterr().err

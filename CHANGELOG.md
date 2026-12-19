@@ -20,6 +20,42 @@
     time, one beat otherwise).
 - Cinematic style: each rest is revealed at its own start (from the timemap), like a note;
   before, it took the time of the nearest note and could show early and flicker under the wipe.
+
+## 0.5.0 (2026-12-19)
+
+- `info`, `sync` and `render` warn when the score's timemap goes backwards (a measure that starts
+  before the one played before it). That comes from a score Verovio could not import cleanly,
+  such as Chopin's Barcarolle from ASAP, and makes both the video and the sync meaningless.
+- `sync` / `--auto-sync` waits for the final chord. After a final ritardando the last attack was
+  left out (or the whole piece slipped by one attack to avoid it) and the warp carried the earlier
+  tempo on, lighting the last chord seconds early; sometimes it landed on the pedal coming up
+  instead. The final chord is now the last onset near the end where the sound gets louder. On 46
+  MAESTRO piano recordings, scored with ASAP: last attack within 50 ms in 40 (was 12), more than
+  1 s off in 6 (was 16). The rest of each piece is unchanged.
+- `sync` / `--auto-sync` starts on the first note. Recordings open with the pedal, a breath or
+  the bench, and often slower than the rest of the piece; the matching started on that noise or
+  a few attacks into the score, putting the first notes up to a second off. Weak onsets before
+  the music are now left out, and starting after the first attack costs far more. On MAESTRO:
+  first attack within 50 ms in 13 of 13 openings that went wrong, and 18 of 22 (was 15) on a
+  sample not used to tune it; the rest of each piece is unchanged.
+- `sync` copes with several notes in a row that the detector cannot hear (a soft passage, the
+  pedal): it may now skip up to ten attacks in a row instead of three. With more than three
+  missing, the matching used to slip by one attack from there to the end. On 46 MAESTRO
+  recordings: mean of the median errors 61 → 54 ms, beats within 100 ms 80.3% → 82.9% (Bach
+  prelude BWV 860: 106 → 18 ms; Beethoven op. 31/1: 52 → 19 ms); Bach10 p90 419 → 395 ms. It takes
+  about twice as long (14 → 30 s a piece on average, 60 s at worst). A few pieces get a worse p90
+  (Glinka's Lark, Mozart variations, one Berceuse).
+- `sync` writes a report page next to the anchors, `<score>.sync.html` (`--report PATH`,
+  `--no-report`): how far each attack lands from a steady tempo, heard or not; the speed against
+  the written tempo; and the stretches worth checking (runs of attacks not heard, tempo jumps and
+  zig-zags), the heaviest twelve first, each with the `render --preview` time. On 46 MAESTRO
+  recordings the stretches covered 14% of the time with a median error of 201 ms inside them and
+  16 ms outside.
+- `sync` reports when the first note comes ("first note at 1.03 s (m. 1)"). It used to print the
+  median offset over the opening as "lead-in", which said 6.96 s for a piece starting at 1.03 s.
+
+## 0.4.0 (2026-12-18)
+
 - `sync` / `--auto-sync`: when too few attacks can be heard to follow the score (legato strings,
   soft orchestral recordings), falls back to aligning pitch content (chroma + DTW), smoothed and
   then pulled onto the onsets that are heard.

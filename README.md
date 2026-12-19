@@ -115,16 +115,21 @@ score2video sync score.musicxml recording.mp3 -o anchors.json      # write and i
 score2video render score.musicxml recording.mp3 --auto-sync        # or find them while rendering
 ```
 
-`sync` prints how many attacks were matched, the lead-in, and the largest drift from the written
-tempo; it warns when too many attacks are left unmatched. Only anchors that the others cannot
+`sync` prints how many attacks were matched, when the first note comes, and the largest drift
+from the written tempo; it warns when too many attacks are left unmatched. It also writes a report
+page, `score.sync.html` (`--report PATH`, `--no-report`): a chart of how far each attack lands from
+a steady tempo, heard or not, the speed against the written tempo, and a list of the stretches
+worth checking, each with the `render --preview` time to look at it. On 46 MAESTRO piano
+recordings those stretches covered 14% of the time and held the errors (median 201 ms inside them,
+16 ms outside). Only anchors that the others cannot
 reproduce within `--tolerance` (30 ms) are kept. It copes with a gradual ritardando, a held final
 chord and a fermata in the middle of the piece, where the next attack comes seconds late. On
 *Flammen* (MuseScore audio, with a *morendo*) it ends up within about 55 ms of anchors measured by
 hand, a nearly constant 25 ms later, which is where the piano sample really starts to sound.
 `examples/make_rubato.py` generates a test piece and a recording played with accelerando,
-ritardando and a 3 s fermata, and the tests check that every attack is found within 60 ms. It has been tried on synthesised
-audio only: recordings of a human performance, with noise and pedal, are the next thing to test, so
-always check a few frames with `--preview` before rendering.
+ritardando and a 3 s fermata, and the tests check that every attack is found within 60 ms. On
+real recordings see [Status and limitations](#status-and-limitations); open the report, or check a
+few frames with `--preview`, before rendering the whole piece.
 
 
 By default the cursor follows the tempo written in the score. A human performance drifts, so there
@@ -191,8 +196,12 @@ Known limits:
   lengthens no fermata. A DAW or MuseScore export that slows down there needs anchors.
 - Repeats follow Verovio's playback order; if your recording does not play them, use anchors.
 - Pages are fixed-size: very dense scores need a smaller `--scale`.
-- Automatic sync is tested on synthesised audio only; a recording with a lot of noise, or notes
-  played far from the written rhythm, can leave attacks unmatched. Anchors by hand still work. See
+- Automatic sync is measured on real recordings: 46 piano performances from MAESTRO (scored with
+  the ASAP annotations: median 13 ms, 83% of beats within 100 ms) and the Bach10 chorales
+  (violin, clarinet, saxophone, bassoon: median 63 ms). Dense, rubato-heavy pieces (Chopin
+  op. 10 no. 12, Rachmaninoff) stay near 100 ms, and more than ten notes in a row that the
+  detector cannot hear can make the matching slip; the report points there, and anchors by hand
+  fix it. See
   [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next and the
   job-queue service.
 
