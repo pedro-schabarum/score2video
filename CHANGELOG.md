@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-19)
 
 - `info`, `sync` and `render` warn when the score's timemap goes backwards (a measure that starts
   before the one played before it). That comes from a score Verovio could not import cleanly,
