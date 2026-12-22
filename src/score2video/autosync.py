@@ -87,6 +87,21 @@ def drop_lead_in(onsets: Onsets) -> Onsets:
     return Onsets(onsets.times[i:], onsets.strength[i:])
 
 
+LEAD_MAX = 2.0  # seconds: noise before the music (pedal, breath, bench) comes right before it
+LEAD_BACK = 0.5  # seconds before chroma's start where onsets count as music again
+
+
+def restore_quiet_opening(raw: Onsets, kept: Onsets, music_start: float) -> Onsets:
+    """Undo `drop_lead_in` when chroma (trusted) hears the music start long before the first
+    onset kept: that was a quiet opening that swells later, not noise. Yule: soft strings from
+    0.7 s, a swell at 13 s three times as strong; the opening was dropped and chroma's first
+    twelve seconds were squeezed onto the swell (measures 2-11 in one second)."""
+    if not len(kept.times) or music_start >= kept.times[0] - LEAD_MAX:
+        return kept
+    k = int(np.searchsorted(raw.times, music_start - LEAD_BACK))
+    return Onsets(raw.times[k:], raw.strength[k:])
+
+
 def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
     """Note attacks as peaks of the positive spectral flux."""
     if len(y) < N_FFT * 2:
@@ -754,7 +769,8 @@ def suggest_anchors(
     """Anchors that make the score follow the recording; see the module docstring."""
     y = decode_mono(audio) if not isinstance(audio, np.ndarray) else audio
     duration = audio_duration or len(y) / SR
-    onsets = drop_lead_in(detect_onsets(y))
+    raw = detect_onsets(y)
+    onsets = drop_lead_in(raw)
 
     labelled: list[tuple[float, int, int]] = []  # (score time, measure, note)
     for m, times in enumerate(_attack_times(score), start=1):
@@ -770,6 +786,11 @@ def suggest_anchors(
     if score.notes and audible and len(score_t) >= 2:
         # chroma knows roughly where the music is; the onsets then say exactly when
         guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
+        if similarity >= GUIDE_MIN_SIMILARITY:
+            restored = restore_quiet_opening(raw, onsets, float(guide[0]))
+            if restored is not onsets:  # refine the guide on the onsets given back
+                onsets = restored
+                guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
     # the last attack is left to `_final_chord`: matched with the rest, a long final
     # ritardando makes it cheaper to slip the whole piece by one attack than to wait for it
     body = score_t[:-1] if len(score_t) >= 3 else score_t

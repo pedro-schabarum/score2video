@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `sync` / `--auto-sync` keeps a quiet opening that swells later. Onsets far weaker than the
+  ones after them were dropped as noise before the music (pedal, breath, bench), and an
+  orchestral piece opening with soft strings lost its first twelve seconds to a swell three
+  times as strong: chroma's path was squeezed onto it, measures 2-11 in one second. When chroma
+  (trusted) hears the music start more than 2 s before the first onset kept, the onsets come
+  back. Noise right before the first note, as on MAESTRO, is still left out.
 - `sync` / `--auto-sync` is several times faster: the matching (Viterbi) is vectorised with numpy
   per score attack instead of looping over every candidate in Python. On synthetic pieces of
   1500 attacks the tempo-only search went from ~12 s to ~1.1 s per starting tempo, and `sync`
