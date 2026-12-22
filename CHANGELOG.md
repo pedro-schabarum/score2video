@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `sync` / `--auto-sync` is several times faster: the matching (Viterbi) is vectorised with numpy
+  per score attack instead of looping over every candidate in Python. On synthetic pieces of
+  1500 attacks the tempo-only search went from ~12 s to ~1.1 s per starting tempo, and `sync`
+  tries four of them; on `examples/presto.musicxml` the whole `suggest_anchors` went from 19.5 s
+  to 2.4 s. The result is the same path and the same anchors: the old loop stays in
+  `tests/viterbi_reference.py` and the tests compare both, ties included.
+
 ## 0.5.0 (2026-12-19)
 
 - `info`, `sync` and `render` warn when the score's timemap goes backwards (a measure that starts

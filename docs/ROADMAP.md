@@ -47,8 +47,8 @@
 - A simple web page to drag anchors over the waveform and save `anchors.json`: automatic sync
   suggests, the user corrects (starting from the stretches the report lists).
 - Before serving it: a two-pass chroma DTW (coarse path, then fine frames in a band around it), so
-  memory grows with the duration instead of its square; a faster Viterbi loop (`MAX_SKIP = 10`
-  takes ~30 s a piece).
+  memory grows with the duration instead of its square. (The Viterbi loop, ~30 s a piece with
+  `MAX_SKIP = 10`, was vectorised after 0.5.0: several times faster, same result.)
 
 ## 5. Job service (queue + workers)
 
