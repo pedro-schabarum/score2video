@@ -222,6 +222,25 @@ def test_lead_in_noise_is_dropped_but_a_quiet_opening_is_kept():
     assert drop_lead_in(quiet).times[0] == 0.51
 
 
+def test_a_quiet_opening_that_swells_later_is_given_back_when_chroma_hears_it():
+    from score2video.autosync import restore_quiet_opening
+
+    # Yule (orchestra): soft strings from 0.73 s, a swell at 13.12 s far stronger than them
+    raw = Onsets(
+        np.array([0.73, 1.36, 1.62, 2.02, 7.24, 13.12, 14.43]),
+        np.array([0.26, 0.33, 0.28, 0.27, 0.33, 0.97, 0.3]),
+    )
+    kept = drop_lead_in(raw)
+    assert kept.times[0] == 13.12
+    assert restore_quiet_opening(raw, kept, music_start=0.56).times[0] == 0.73
+    # Teo's Berceuse: chroma starts near the first note, the bumps before it stay out
+    noisy = Onsets(
+        np.array([0.17, 0.24, 0.35, 1.03, 1.99]), np.array([0.24, 0.22, 0.25, 0.74, 0.3])
+    )
+    kept = drop_lead_in(noisy)
+    assert restore_quiet_opening(noisy, kept, music_start=0.4) is kept
+
+
 def test_sync_starts_on_the_first_note_not_on_the_noise_before_it(score):
     # a soft bump one beat before the music (the pedal, a breath): the matching used to start
     # the piece on it, 0.65 s early, rather than pay for waiting

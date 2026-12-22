@@ -20,6 +20,18 @@
     time, one beat otherwise).
 - Cinematic style: each rest is revealed at its own start (from the timemap), like a note;
   before, it took the time of the nearest note and could show early and flicker under the wipe.
+- `sync` / `--auto-sync` keeps a quiet opening that swells later. Onsets far weaker than the
+  ones after them were dropped as noise before the music (pedal, breath, bench), and an
+  orchestral piece opening with soft strings lost its first twelve seconds to a swell three
+  times as strong: chroma's path was squeezed onto it, measures 2-11 in one second. When chroma
+  (trusted) hears the music start more than 2 s before the first onset kept, the onsets come
+  back. Noise right before the first note, as on MAESTRO, is still left out.
+- `sync` / `--auto-sync` is several times faster: the matching (Viterbi) is vectorised with numpy
+  per score attack instead of looping over every candidate in Python. On synthetic pieces of
+  1500 attacks the tempo-only search went from ~12 s to ~1.1 s per starting tempo, and `sync`
+  tries four of them; on `examples/presto.musicxml` the whole `suggest_anchors` went from 19.5 s
+  to 2.4 s. The result is the same path and the same anchors: the old loop stays in
+  `tests/viterbi_reference.py` and the tests compare both, ties included.
 
 ## 0.5.0 (2026-12-19)
 

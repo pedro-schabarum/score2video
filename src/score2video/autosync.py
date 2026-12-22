@@ -87,6 +87,21 @@ def drop_lead_in(onsets: Onsets) -> Onsets:
     return Onsets(onsets.times[i:], onsets.strength[i:])
 
 
+LEAD_MAX = 2.0  # seconds: noise before the music (pedal, breath, bench) comes right before it
+LEAD_BACK = 0.5  # seconds before chroma's start where onsets count as music again
+
+
+def restore_quiet_opening(raw: Onsets, kept: Onsets, music_start: float) -> Onsets:
+    """Undo `drop_lead_in` when chroma (trusted) hears the music start long before the first
+    onset kept: that was a quiet opening that swells later, not noise. Yule: soft strings from
+    0.7 s, a swell at 13 s three times as strong; the opening was dropped and chroma's first
+    twelve seconds were squeezed onto the swell (measures 2-11 in one second)."""
+    if not len(kept.times) or music_start >= kept.times[0] - LEAD_MAX:
+        return kept
+    k = int(np.searchsorted(raw.times, music_start - LEAD_BACK))
+    return Onsets(raw.times[k:], raw.strength[k:])
+
+
 def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
     """Note attacks as peaks of the positive spectral flux."""
     if len(y) < N_FFT * 2:
@@ -214,6 +229,52 @@ START_SKIP_COST = 20.0  # per attack left out before the first one matched: real
 # often open slower than the rest, and starting a few attacks in used to be the cheap way out
 
 
+@dataclass
+class _Layer:
+    """The states of one score attack, in the order the search keeps them (ties go to the
+    earlier one, so the order is part of the result)."""
+
+    j: np.ndarray  # onset index
+    cost: np.ndarray
+    rate: np.ndarray  # audio seconds per score second, carried forward
+    prev_i: np.ndarray  # previous state (score attack, onset); -1 at the start
+    prev_j: np.ndarray
+
+
+_EMPTY_I = np.zeros(0, np.int64)
+
+
+def _ranges(starts: np.ndarray, stops: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """All of range(starts[k], stops[k]) one after another, and the k each value came from."""
+    counts = np.maximum(stops - starts, 0)
+    seg = np.repeat(np.arange(len(counts)), counts)
+    offset = np.cumsum(counts) - counts
+    return np.arange(int(counts.sum())) - offset[seg] + starts[seg], seg
+
+
+def _keep(j, cost, rate, prev_i, prev_j) -> _Layer:
+    """One state per onset, as a dict updated with `if cost < old: replace` in candidate order
+    would keep: the cheapest, the first one on a tie, listed where its onset first appeared;
+    then the BEAM cheapest (stable, as `_prune`)."""
+    if not len(j):
+        return _Layer(j, cost, rate, prev_i, prev_j)
+    order = np.argsort(j, kind="stable")  # by onset, candidate order kept inside each
+    js, cs = j[order], cost[order]
+    head = np.ones(len(js), bool)
+    head[1:] = js[1:] != js[:-1]
+    starts = np.flatnonzero(head)
+    group = np.cumsum(head) - 1
+    # the first candidate of each onset reaching its cheapest cost
+    best = cs == np.minimum.reduceat(cs, starts)[group]
+    pos = np.flatnonzero(best)
+    win = order[pos[np.flatnonzero(np.r_[True, group[pos][1:] != group[pos][:-1]])]]
+    first = order[starts]  # where each onset first appeared
+    win = win[np.argsort(first, kind="stable")]
+    if len(win) > BEAM:
+        win = win[np.argsort(cost[win], kind="stable")[:BEAM]]
+    return _Layer(j[win], cost[win], rate[win], prev_i[win], prev_j[win])
+
+
 def _viterbi(
     score_t: np.ndarray,
     onsets: Onsets,
@@ -223,10 +284,13 @@ def _viterbi(
 ) -> tuple[float, list[Match]]:
     """With a `guide` (rough audio time of every attack, from chroma) the search stays near it
     and may drop the tempo prediction to pick up again where the guide says: that is what lets
-    it survive rubato, where the next attack can come earlier or later than any smooth tempo."""
-    n, times = len(score_t), onsets.times
-    # states[i]: {onset j: (cost, previous (i, j) or None, rate)}
-    states: list[dict[int, tuple[float, tuple[int, int] | None, float]]] = [{} for _ in range(n)]
+    it survive rubato, where the next attack can come earlier or later than any smooth tempo.
+
+    Vectorised per score attack; `tests/viterbi_reference.py` keeps the plain loop it replaces
+    and the tests check that both give the same path and cost."""
+    n, times, strength = len(score_t), onsets.times, onsets.strength
+    # where the search may start: the first few attacks, each with a cost for those left out
+    start: list[dict[int, tuple[float, tuple[int, int] | None, float]]] = [{} for _ in range(n)]
     first = float(times[0]) if len(times) else 0.0
     for i in range(min(MAX_SKIP + 1, n)):
         if guide is None:
@@ -234,71 +298,106 @@ def _viterbi(
         else:
             js = range(*_band(times, guide, i))
         for j in js:
-            cost = i * START_SKIP_COST - 0.5 * onsets.strength[j]
+            cost = i * START_SKIP_COST - 0.5 * strength[j]
             if guide is None:
                 cost += 0.5 * (times[j] - first) / SIGMA * 0.1
             else:
                 cost += _guide_cost(times[j], guide, i)
-            states[i][int(j)] = (cost, None, rate0)
-    states[0] = _prune(states[0])
+            start[i][int(j)] = (cost, None, rate0)
+    start[0] = _prune(start[0])
 
+    def from_start(d: dict) -> tuple[np.ndarray, ...]:
+        k = len(d)
+        return (
+            np.fromiter(d.keys(), np.int64, k),
+            np.array([v[0] for v in d.values()], np.float64),
+            np.full(k, rate0, np.float64),
+            np.full(k, -1, np.int64),
+            np.full(k, -1, np.int64),
+        )
+
+    layers: list[_Layer] = [_Layer(*from_start(start[0]))]
     for i in range(1, n):
         g_lo, g_hi = _band(times, guide, i)
+        # candidates (onset, cost, rate, previous state) in the order the plain loop tries them
+        parts: list[tuple[np.ndarray, ...]] = []
+        if start[i]:
+            parts.append(from_start(start[i]))
         for back in range(1, MAX_SKIP + 2):
             p = i - back
             if p < 0:
                 break
+            prev = layers[p]
+            if not len(prev.j):
+                continue
             ds = score_t[i] - score_t[p]
-            for jp, (cost_p, _, rate) in states[p].items():
-                pred = times[jp] + ds * rate
-                lo, hi = np.searchsorted(times, [pred - WINDOW, pred + WINDOW])
-                for j in range(max(lo, jp + 1, g_lo), min(hi, g_hi)):
-                    dev = abs(times[j] - pred) / SIGMA + _guide_cost(times[j], guide, i)
-                    cost = cost_p + dev + (back - 1) * SKIP_COST - 0.5 * onsets.strength[j]
-                    cur = states[i].get(j)
-                    if cur is None or cost < cur[0]:
-                        observed = (times[j] - times[jp]) / ds
-                        weight = ds / (ds + 0.6)
-                        new_rate = float(np.clip(rate + weight * (observed - rate), 0.4, 2.5))
-                        states[i][j] = (cost, (p, jp), new_rate)
-                if back == 1:  # held: the next attack is later than any tempo could explain
-                    end = min(int(np.searchsorted(times, pred + MAX_HOLD)), g_hi)
-                    for j in range(max(hi, jp + 1, g_lo), end):
-                        cost = cost_p + HOLD_COST - 0.5 * onsets.strength[j]
-                        cost += _guide_cost(times[j], guide, i)
-                        cur = states[i].get(j)
-                        if cur is None or cost < cur[0]:
-                            states[i][j] = (cost, (p, jp), rate)  # the tempo is not changed by it
-            if guide is not None and back == 1 and states[p]:
+            jp = prev.j
+            pred = times[jp] + ds * prev.rate
+            lo = np.searchsorted(times, pred - WINDOW)
+            hi = np.searchsorted(times, pred + WINDOW)
+            w_start = np.maximum(np.maximum(lo, jp + 1), g_lo)
+            w_stop = np.minimum(hi, g_hi)
+            if back == 1:  # per state: its window, then its hold (a fermata, a breath)
+                h_end = np.minimum(np.searchsorted(times, pred + MAX_HOLD), g_hi)
+                h_start = np.maximum(np.maximum(hi, jp + 1), g_lo)
+                starts = np.stack([w_start, h_start], 1).ravel()
+                stops = np.stack([w_stop, h_end], 1).ravel()
+                j, seg = _ranges(starts, stops)
+                k, hold = seg // 2, seg % 2 == 1
+            else:
+                j, k = _ranges(w_start, w_stop)
+                hold = np.zeros(len(j), bool)
+            cost_p, rate, t = prev.cost[k], prev.rate[k], times[j]
+            gc = 0.0
+            if guide is not None:
+                gc = np.maximum(np.abs(t - guide[i]) - GUIDE_FREE, 0.0) / GUIDE_SIGMA
+            dev = np.abs(t - pred[k]) / SIGMA + gc
+            cost = cost_p + dev + (back - 1) * SKIP_COST - 0.5 * strength[j]
+            observed = (t - times[jp[k]]) / ds
+            weight = ds / (ds + 0.6)
+            new_rate = np.clip(rate + weight * (observed - rate), 0.4, 2.5)
+            if back == 1:
+                held = cost_p + HOLD_COST - 0.5 * strength[j] + gc
+                cost = np.where(hold, held, cost)
+                new_rate = np.where(hold, rate, new_rate)  # the tempo is not changed by a hold
+            parts.append((j, cost, new_rate, np.full(len(j), p), jp[k]))
+            if guide is not None and back == 1:
                 # resync from the cheapest state: any onset near the guide, tempo from the guide
-                jp, (cost_p, _, rate) = min(states[p].items(), key=lambda kv: kv[1][0])
-                ds = max(score_t[i] - score_t[p], 1e-3)
-                g_rate = float(np.clip((guide[i] - guide[p]) / ds, 0.4, 2.5))
-                for j in range(max(g_lo, jp + 1), g_hi):
-                    cost = cost_p + RESYNC_COST + _guide_cost(times[j], guide, i)
-                    cost -= 0.5 * onsets.strength[j]
-                    cur = states[i].get(j)
-                    if cur is None or cost < cur[0]:
-                        states[i][j] = (cost, (p, jp), g_rate)
-        states[i] = _prune(states[i])
+                b = int(np.argmin(prev.cost))
+                ds_g = max(score_t[i] - score_t[p], 1e-3)
+                g_rate = float(np.clip((guide[i] - guide[p]) / ds_g, 0.4, 2.5))
+                j = np.arange(max(g_lo, int(jp[b]) + 1), g_hi)
+                t = times[j]
+                gc = np.maximum(np.abs(t - guide[i]) - GUIDE_FREE, 0.0) / GUIDE_SIGMA
+                cost = prev.cost[b] + RESYNC_COST + gc - 0.5 * strength[j]
+                m = len(j)
+                parts.append((j, cost, np.full(m, g_rate), np.full(m, p), np.full(m, jp[b])))
+        if not parts:
+            parts.append((_EMPTY_I, np.zeros(0), np.zeros(0), _EMPTY_I, _EMPTY_I))
+        layers.append(_keep(*(np.concatenate(c) for c in zip(*parts))))
 
     best: tuple[float, int, int] | None = None
     for i in range(max(n - MAX_SKIP - 1, 0), n):
-        for j, (cost, _, _) in states[i].items():
-            total = cost + (n - 1 - i) * SKIP_COST
-            if best is None or total < best[0]:
-                best = (total, i, j)
+        layer = layers[i]
+        if not len(layer.j):
+            continue
+        total = layer.cost + (n - 1 - i) * SKIP_COST
+        b = int(np.argmin(total))  # the first of equals, like the loop's strict `<`
+        if best is None or total[b] < best[0]:
+            best = (float(total[b]), i, b)
     if best is None:
         return float("inf"), []
-    total, i, j = best
+    total_cost, i, b = best
     path: list[Match] = []
-    node: tuple[int, int] | None = (i, j)
-    while node is not None:
-        ii, jj = node
-        path.append(Match(float(score_t[ii]), float(times[jj]), ii))
-        node = states[ii][jj][1]
+    while True:
+        layer = layers[i]
+        path.append(Match(float(score_t[i]), float(times[layer.j[b]]), i))
+        pi, pj = int(layer.prev_i[b]), int(layer.prev_j[b])
+        if pi < 0:
+            break
+        i, b = pi, int(np.flatnonzero(layers[pi].j == pj)[0])
     path.reverse()
-    return total, path
+    return total_cost, path
 
 
 def match(
@@ -670,7 +769,8 @@ def suggest_anchors(
     """Anchors that make the score follow the recording; see the module docstring."""
     y = decode_mono(audio) if not isinstance(audio, np.ndarray) else audio
     duration = audio_duration or len(y) / SR
-    onsets = drop_lead_in(detect_onsets(y))
+    raw = detect_onsets(y)
+    onsets = drop_lead_in(raw)
 
     labelled: list[tuple[float, int, int]] = []  # (score time, measure, note)
     for m, times in enumerate(_attack_times(score), start=1):
@@ -686,6 +786,11 @@ def suggest_anchors(
     if score.notes and audible and len(score_t) >= 2:
         # chroma knows roughly where the music is; the onsets then say exactly when
         guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
+        if similarity >= GUIDE_MIN_SIMILARITY:
+            restored = restore_quiet_opening(raw, onsets, float(guide[0]))
+            if restored is not onsets:  # refine the guide on the onsets given back
+                onsets = restored
+                guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
     # the last attack is left to `_final_chord`: matched with the rest, a long final
     # ritardando makes it cheaper to slip the whole piece by one attack than to wait for it
     body = score_t[:-1] if len(score_t) >= 3 else score_t
