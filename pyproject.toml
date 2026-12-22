@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5"]
+eval = ["remotezip", "music21", "mido"]
 
 [project.scripts]
 score2video = "score2video.cli:main"
