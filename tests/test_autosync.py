@@ -37,6 +37,15 @@ def test_onsets_are_found_close_to_where_they_were_placed():
     assert np.abs(found - truth).max() < 0.05
 
 
+def test_a_note_sounding_from_the_very_start_is_found():
+    # exported tracks start right on the first note (~0.05 s of MP3 encoder delay): the first
+    # window had no silence to rise from, the note went unseen and an edge peak came later
+    truth = np.array([0.05, 0.9, 1.75, 2.6, 3.45, 4.3, 5.15])
+    found = detect_onsets(_tones(truth, 7.0)).times
+    assert len(found) == len(truth)
+    assert np.abs(found - truth).max() < 0.05
+
+
 def test_match_follows_a_ritardando():
     s = np.arange(0.0, 12.0, 0.6)
     audio = 1.0 + s + 0.012 * np.maximum(s - 6, 0) ** 2 * 3  # slows down after 6 s

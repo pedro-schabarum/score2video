@@ -20,6 +20,12 @@
     time, one beat otherwise).
 - Cinematic style: each rest is revealed at its own start (from the timemap), like a note;
   before, it took the time of the nearest note and could show early and flicker under the wipe.
+- `sync` / `--auto-sync` finds a note that sounds from the very start of the recording. Exported
+  tracks start right on the first note (~0.05 s of MP3 encoder delay), so the first analysis
+  window had no silence to rise from: the note went unseen and a weak edge peak ~0.2 s later
+  took its place. On a real album the first note lit 0.2 s late in one piece, and in another the
+  first attack was matched to the second note, squeezing the first four. The onset detection now
+  pads the start with silence; onsets elsewhere do not move (Bach10 within 1 ms).
 - `sync` / `--auto-sync` keeps a quiet opening that swells later. Onsets far weaker than the
   ones after them were dropped as noise before the music (pedal, breath, bench), and an
   orchestral piece opening with soft strings lost its first twelve seconds to a swell three

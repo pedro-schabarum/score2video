@@ -106,6 +106,12 @@ def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
     """Note attacks as peaks of the positive spectral flux."""
     if len(y) < N_FFT * 2:
         return Onsets(np.zeros(0), np.zeros(0))
+    # A recording that starts right on the first note (an exported or trimmed track, ~0.05 s of
+    # encoder delay) gives the first window no silence to rise from: the note went unseen and a
+    # weak edge peak ~0.2 s later took its place. Silence in front lets it rise like any other.
+    pad = N_FFT
+    original = y
+    y = np.concatenate([np.zeros(pad, np.float32), np.asarray(y, np.float32)])
     window = np.hanning(N_FFT).astype(np.float32)
     n_frames = 1 + (len(y) - N_FFT) // HOP
     frames = np.lib.stride_tricks.as_strided(
@@ -142,9 +148,10 @@ def detect_onsets(y: np.ndarray, sr: int = SR) -> Onsets:
     denom = a - 2 * b + c
     shift = np.where(np.abs(denom) > 1e-9, 0.5 * (a - c) / np.where(denom == 0, 1, denom), 0.0)
     times = (k + np.clip(shift, -0.5, 0.5)) * HOP / sr + N_FFT * 0.25 / sr
-    times = _refine(y, times, sr)
+    times = _refine(original, times - pad / sr, sr)  # on the recording itself, as before
     strength = smooth[k] / max(float(np.percentile(smooth[k], 90)), 1e-9)
-    return Onsets(times, np.clip(strength, 0, 1))
+    ok = times >= 0
+    return Onsets(times[ok], np.clip(strength[ok], 0, 1))
 
 
 def _refine(y: np.ndarray, times: np.ndarray, sr: int) -> np.ndarray:
