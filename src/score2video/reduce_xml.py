@@ -301,12 +301,13 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
     if title:
         _sub(_sub(root, "work"), "work-title", title)
     plist = _sub(root, "part-list")
-    for pid, name in (("P1", "Melodia"), ("P2", "Redução")):
+    for pid, name in (("P1", "Melodia"), ("P2", "Redução"), ("P3", "Redução II")):
         sp = _sub(plist, "score-part", id=pid)
         _sub(sp, "part-name", name)
 
     mel = _sub(root, "part", id="P1")
-    pno = _sub(root, "part", id="P2")
+    pianos = [_sub(root, "part", id="P2"), _sub(root, "part", id="P3")]
+    piano_clefs: list[tuple[str, ...] | None] = [None, None]
     clef = None
     mel_8va = _ottava_flags(
         [rm.melody for rm in red.measures], [rm.melody_clef == "G" for rm in red.measures]
@@ -324,6 +325,8 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
 
         # melody part
         mm = _sub(mel, "measure", number=m.number)
+        if not first and rm.mode != red.measures[i - 1].mode:
+            _sub(mm, "print", new_system="yes")  # each mode on systems of its own
         if changed_time or changed_key or rm.melody_clef != clef:
             line = 2 if rm.melody_clef == "G" else 4
             if changed_time or changed_key:
@@ -363,35 +366,46 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
         if mel_8va[i] and (i == last or not mel_8va[i + 1]):
             _octave_shift(mm, "stop", None)
 
-        # piano part
-        pm = _sub(pno, "measure", number=m.number)
-        if changed_time or changed_key:
-            _attributes(pm, m.key, m.time, [(1, ("G", 2)), (2, ("F", 4))], staves=2)
-        if top_8va[i] and (first or not top_8va[i - 1]):
-            _octave_shift(pm, "down", 1)
-        for k, voices in enumerate(rm.staves):
-            acc = _Accidentals(m.key)
-            voices = [v for v in voices if any(ev.notes for ev in v)]
-            two = len(voices) == 2
-            plan = voices or [[]]
-            for v, events in enumerate(plan):
-                if pm.find("note") is not None:
-                    _sub(pm, "backup").append(_dur(m.length))
-                stem = ("up" if v == 0 else "down") if two else None
-                _write_voice(
-                    pm,
-                    events,
-                    m.length,
-                    1 + 4 * k + v,
-                    k + 1,
-                    stem,
-                    acc,
-                    fermatas,
-                    v == 1,
-                    beat_group(m.time),
-                )
-            if k == 0 and top_8va[i] and (i == last or not top_8va[i + 1]):
-                _octave_shift(pm, "stop", 1)
+        # piano parts: A (staves 1-2 of the reduction) and B (3-4)
+        for p, pno in enumerate(pianos):
+            pm = _sub(pno, "measure", number=m.number)
+            clefs = rm.clefs[2 * p : 2 * p + 2]
+            pairs = [(1, (c, 2 if c == "G" else 4)) for c in clefs[:1]]
+            pairs += [(2, (c, 2 if c == "G" else 4)) for c in clefs[1:]]
+            if changed_time or changed_key:
+                _attributes(pm, m.key, m.time, pairs, staves=2)
+            elif clefs != piano_clefs[p]:
+                attr = _sub(pm, "attributes")
+                for number, (sign, line) in pairs:
+                    c = _sub(attr, "clef", number=number)
+                    _sub(c, "sign", sign)
+                    _sub(c, "line", line)
+            piano_clefs[p] = clefs
+            if p == 0 and top_8va[i] and (first or not top_8va[i - 1]):
+                _octave_shift(pm, "down", 1)
+            for k, voices in enumerate(rm.staves[2 * p : 2 * p + 2]):
+                acc = _Accidentals(m.key)
+                voices = [v for v in voices if any(ev.notes for ev in v)]
+                two = len(voices) == 2
+                plan = voices or [[]]
+                for v, events in enumerate(plan):
+                    if pm.find("note") is not None:
+                        _sub(pm, "backup").append(_dur(m.length))
+                    stem = ("up" if v == 0 else "down") if two else None
+                    _write_voice(
+                        pm,
+                        events,
+                        m.length,
+                        1 + 4 * k + v,
+                        k + 1,
+                        stem,
+                        acc,
+                        fermatas,
+                        v == 1,
+                        beat_group(m.time),
+                    )
+                if p == 0 and k == 0 and top_8va[i] and (i == last or not top_8va[i + 1]):
+                    _octave_shift(pm, "stop", 1)
     ET.indent(root)
     xml = ET.tostring(root, encoding="unicode")
     Path(path).write_text(
@@ -450,9 +464,11 @@ def write_pdf(musicxml: str | Path, pdf: str | Path, dpi: int = 150) -> int:
             "mnumInterval": 1,
             "footer": "none",
             "header": "none",
-            "condense": "encoded",
+            "condense": "auto",
             "condenseFirstPage": True,
             "systemDivider": "none",
+            "breaks": "smart",  # keep the reduction's breaks (a new system where the mode changes)
+            "breaksSmartSb": 0.0,
         }
     )
     if not tk.loadFile(str(musicxml)):

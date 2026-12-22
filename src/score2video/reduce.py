@@ -10,6 +10,14 @@ The rules come from reviewing reductions with the composer:
   rhythm) are dropped, the lower voice loses notes that double the upper one or sit less than a
   third below it, and chords lose seconds and keep at most three notes.
 * Percussion is left out; grace notes are kept on the melody.
+
+Not every passage has a tune over an accompaniment (`modes`):
+
+* Blocks: a group plays together (a chorale, a tutti in one rhythm). Nobody is the melody; the
+  lines split by register into two piano systems, the upper group over the lower one.
+* Layers: the climax, with several families in several rhythms at once. An expanded piano of
+  four staves (treble, treble, bass, bass) by register, without labels; each family's lines split
+  where they lie far apart, and octave doublings of a figure are left out (the bass stays).
 """
 
 from __future__ import annotations
@@ -18,6 +26,7 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
 from fractions import Fraction
+from itertools import pairwise
 
 from .melody import NONE, Guess, Line, guess_melody
 from .orchestra import FullScore, Note
@@ -27,6 +36,32 @@ BASS_AT = 55  # and down to the bass staff at G3 or lower; in between it stays w
 MELODY_BASS_CLEF = 60  # melody passages centred below middle C are written in bass clef
 DOUBLING = 0.9  # share of a line's notes doubling the melody that makes it a doubling
 CLOSE = 3  # the lower voice keeps only notes at least a minor third under the upper one
+
+MELODY, BLOCKS, LAYERS = "melody", "blocks", "layers"
+BLOCK_LINES = 3  # a measure is a block when at least this many lines play...
+BLOCK_SHARE = 2  # ...and the melody line shares its rhythm with this many others (or none leads)
+LAYER_LINES = 12  # layers: at least this many lines...
+LAYER_KINDS = 4  # ...in at least this many (family, rhythm) groups
+SPLIT_GAP = 7  # a block splits in two systems at a jump of a fifth or more between lines
+LAYER_GAP = 7  # inside a family, lines this far apart become separate voices
+LAYER_STAVES = (74, 60, 48)  # lowest middle pitch of staves 1-3 in layers (D5, C4, C3)
+LAYER_STAY = 5  # a layer keeps last measure's staff while it is within a fourth of its range
+CLEFS = {MELODY: ("G", "F", "G", "F"), BLOCKS: ("G", "F", "G", "F"), LAYERS: ("G", "G", "F", "F")}
+FAMILIES = (
+    ("woodwinds", ("flute", "piccolo", "oboe", "english", "clarinet", "bassoon", "fagot")),
+    ("brass", ("horn", "trumpet", "trombone", "tuba", "cornet", "euphonium")),
+    ("harp", ("harp", "piano", "celest", "keyboard")),
+    ("strings", ("violin", "viola", "cello", "contrabass", "double bass")),
+)
+
+
+def family(name: str) -> str:
+    low = name.lower()
+    for fam, words in FAMILIES:
+        if any(w in low for w in words):
+            return fam
+    return low
+
 
 ABBREVIATIONS = {
     "piccolo": "Picc.",
@@ -83,7 +118,11 @@ class ReducedMeasure:
     melody: list[Event]
     label: str | None  # instrument name shown when the melody changes hands
     melody_clef: str  # "G" or "F"
-    staves: list[list[list[Event]]]  # [treble, bass], each with up to two voices
+    # piano A (treble, bass) and piano B (treble, bass), each staff with up to two voices; piano B
+    # is empty with a melody. In layers the four staves are one expanded piano (`clefs`).
+    staves: list[list[list[Event]]]
+    mode: str = MELODY
+    clefs: tuple[str, ...] = CLEFS[MELODY]
 
 
 @dataclass
@@ -238,6 +277,155 @@ def _fit_two_voices(
             warnings.append(f"c.{number}: {who} left out (staff already has two rhythms)")
 
 
+def _by_line(segs: list[_Seg]) -> dict[Line, list[_Seg]]:
+    out: dict[Line, list[_Seg]] = defaultdict(list)
+    for x in segs:
+        out[x.line].append(x)
+    return out
+
+
+def modes(
+    fs: FullScore, melody: list[Guess], segments: list[list[_Seg]] | None = None
+) -> list[str]:
+    """Melody, blocks or layers for each measure (see the module's notes).
+
+    A run of one measure takes the mode before it, so a system does not switch back and forth."""
+    segments = segments if segments is not None else _segments(fs)
+    fam = {p.id: family(p.name) for p in fs.parts}
+    raw: list[str] = []
+    for i, segs in enumerate(segments):
+        lines = _by_line(segs)
+        rhythm = {line: tuple(sorted({x.note.onset for x in own})) for line, own in lines.items()}
+        kinds = {(fam[line[0]], r) for line, r in rhythm.items()}
+        lead = melody[i].line
+        if len(lines) >= LAYER_LINES and len(kinds) >= LAYER_KINDS:
+            raw.append(LAYERS)
+        elif len(lines) >= BLOCK_LINES and (
+            lead not in rhythm
+            or sum(r == rhythm[lead] for line, r in rhythm.items() if line != lead) >= BLOCK_SHARE
+        ):
+            raw.append(BLOCKS)
+        else:
+            raw.append(MELODY)
+    # silent measures and one-measure runs follow the measure before
+    out: list[str] = []
+    for i, mode in enumerate(raw):
+        alone = i + 1 >= len(raw) or raw[i + 1] != mode
+        if out and (not segments[i] or (mode != out[-1] and alone)):
+            mode = out[-1]
+        out.append(mode)
+    return out
+
+
+def _split_blocks(lines: dict[Line, list[_Seg]]) -> tuple[list[list[_Seg]], list[list[_Seg]]]:
+    """Upper and lower group of a block, at the widest jump between the lines' registers."""
+    ordered = sorted(lines.values(), key=lambda own: -_mean_pitch(own))
+    if len(ordered) < 2:
+        return ordered, []
+    means = [_mean_pitch(own) for own in ordered]
+    gap, k = max((means[j] - means[j + 1], j + 1) for j in range(len(means) - 1))
+    if gap < SPLIT_GAP:
+        return ordered, []
+    return ordered[:k], ordered[k:]
+
+
+def _treble_bass(group: list[list[_Seg]]) -> list[list[list[_Seg]]]:
+    staves: list[list[list[_Seg]]] = [[], []]
+    for own in group:
+        staves[0 if statistics.median(x.note.pitch for x in own) >= 60 else 1].append(own)
+    return staves
+
+
+def _doubles(low: list[_Seg], high: list[_Seg]) -> bool:
+    """`low` repeats `high` in unison or octaves, in the same rhythm."""
+    have = {(x.start, x.dur, x.note.pitch % 12) for x in high}
+    hits = sum((x.start, x.dur, x.note.pitch % 12) in have for x in low)
+    return hits >= DOUBLING * len(low)
+
+
+def _layer_staff(mid: float, before: int | None) -> int:
+    """Staff (0-3) of a layer by its middle pitch, staying where it was when it is close."""
+    staff = sum(mid < floor for floor in LAYER_STAVES)
+    if before is not None and staff != before:
+        top = LAYER_STAVES[before - 1] if before > 0 else 999
+        bottom = LAYER_STAVES[before] if before < len(LAYER_STAVES) else -999
+        if bottom - LAYER_STAY <= mid < top + LAYER_STAY:
+            return before
+    return staff
+
+
+def _layer_units(lines: dict[Line, list[_Seg]], fam: dict[str, str]) -> list[list[_Seg]]:
+    """The voices of a layered measure: lines of one family and rhythm, split where neighbours
+    lie a fifth or more apart; octave doublings of a higher voice are left out, but the lowest
+    voice (the bass) always stays. Highest first."""
+    groups: dict[tuple, list[list[_Seg]]] = defaultdict(list)
+    for line, own in lines.items():
+        groups[(fam[line[0]], _rhythm(own))].append(own)
+    units: list[list[_Seg]] = []
+    for group in groups.values():
+        group.sort(key=lambda own: -_mean_pitch(own))
+        unit = list(group[0])
+        for prev, own in pairwise(group):
+            if _mean_pitch(prev) - _mean_pitch(own) >= LAYER_GAP:
+                units.append(unit)
+                unit = []
+            unit.extend(own)
+        units.append(unit)
+    units.sort(key=lambda u: -_mean_pitch(u))
+    kept: list[list[_Seg]] = []
+    for k, unit in enumerate(units):
+        if k == len(units) - 1 or not any(_doubles(unit, high) for high in kept):
+            kept.append(unit)
+    return kept
+
+
+def _fit_voices(
+    staves: list[list[list[_Seg]]], number: str, names: dict[Line, str], warnings: list[str]
+) -> None:
+    """Like `_fit_two_voices`, over any number of staves: a staff with three rhythms passes its
+    group nearest a neighbour that has room, or loses its smallest inner group."""
+
+    def groups(st: list[list[_Seg]]) -> dict[tuple, list[list[_Seg]]]:
+        g: dict[tuple, list[list[_Seg]]] = defaultdict(list)
+        for segs in st:
+            g[_rhythm(segs)].append(segs)
+        return g
+
+    for k in range(len(staves)):
+        while len(gk := groups(staves[k])) > 2:
+            ordered = sorted(gk.values(), key=lambda g: -_mean_pitch([x for y in g for x in y]))
+            moved = False
+            for target, edge in ((k + 1, ordered[-1]), (k - 1, ordered[0])):
+                if 0 <= target < len(staves):
+                    other = groups(staves[target])
+                    if len(other) < 2 or _rhythm(edge[0]) in other:
+                        for segs in edge:
+                            staves[k].remove(segs)
+                            staves[target].append(segs)
+                        moved = True
+                        break
+            if moved:
+                continue
+            victim = min(ordered[1:-1], key=lambda g: (len(g[0]), len(g)))
+            for segs in victim:
+                staves[k].remove(segs)
+            who = ", ".join(sorted({names[segs[0].line] for segs in victim}))
+            warnings.append(f"c.{number}: {who} left out (staff already has two rhythms)")
+
+
+def _voices(st: list[list[_Seg]], keep_top: bool) -> list[list[Event]]:
+    g: dict[tuple, list[_Seg]] = defaultdict(list)
+    for segs in st:
+        g[_rhythm(segs)].extend(segs)
+    ordered = sorted(g.values(), key=lambda segs: -_mean_pitch(segs))
+    voices = [_events(segs) for segs in ordered]
+    for ev in (e for v in voices for e in v):
+        _clean_chord(ev, keep_top=keep_top)
+    if len(voices) == 2:
+        _uncross(voices[0], voices[1])
+    return voices
+
+
 def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
     melody = melody if melody is not None else guess_melody(fs)
     names = {}
@@ -252,9 +440,14 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
         if n.grace:
             graces[((n.part, n.voice), n.onset)].append(n)
 
+    mode_of = modes(fs, melody, segments)
+    fam = {p.id: family(p.name) for p in fs.parts}
     mel_segs: list[list[_Seg]] = []
     by_line: dict[Line, list[list[_Seg]]] = defaultdict(lambda: [[] for _ in fs.measures])
     for i, segs in enumerate(segments):
+        if mode_of[i] != MELODY:
+            mel_segs.append([])
+            continue
         lead = melody[i].line
         before = melody[i - 1].line if i else NONE
         # a melody note held over the bar stays in the melody staff when nobody takes over
@@ -280,7 +473,32 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
     measures: list[ReducedMeasure] = []
     prev_line, clef = NONE, "G"
     run_clef = _melody_clefs(fs, melody, mel_segs)
+    layer_staff: dict[tuple[str, int], int] = {}
     for i, m in enumerate(fs.measures):
+        mode = mode_of[i]
+        if mode != MELODY:
+            lines = _by_line(segments[i])
+            if mode == BLOCKS:
+                upper, lower = _split_blocks(lines)
+                staves = _treble_bass(upper) + _treble_bass(lower)
+                _fit_two_voices(staves[:2], m.number, names, warnings)
+                _fit_two_voices(staves[2:], m.number, names, warnings)
+            else:
+                staves = [[], [], [], []]
+                seen: dict[str, int] = defaultdict(int)
+                for unit in _layer_units(lines, fam):
+                    # a layer is known by its family and rank in it (the flutes' figure, the harp)
+                    key = (fam[unit[0].line[0]], seen[fam[unit[0].line[0]]])
+                    seen[key[0]] += 1
+                    mid = statistics.median(x.note.pitch for x in unit)
+                    layer_staff[key] = _layer_staff(mid, layer_staff.get(key))
+                    staves[layer_staff[key]].append(unit)
+                _fit_voices(staves, m.number, names, warnings)
+            keep = (True, False, True, False) if mode == BLOCKS else (True, True, False, False)
+            out = [_voices(st, keep[k]) for k, st in enumerate(staves)]
+            measures.append(ReducedMeasure([], None, clef, out, mode, CLEFS[mode]))
+            prev_line = NONE
+            continue
         lead = melody[i].line
         mel_events = _events(mel_segs[i])
         for ev in mel_events:
@@ -297,20 +515,17 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
                 staves[staff_of[line][i]].append(per_measure[i])
         _fit_two_voices(staves, m.number, names, warnings)
 
-        out_staves = []
-        for k, st in enumerate(staves):
-            g: dict[tuple, list[_Seg]] = defaultdict(list)
-            for segs in st:
-                g[_rhythm(segs)].extend(segs)
-            ordered = sorted(g.values(), key=lambda segs: -_mean_pitch(segs))
-            voices = [_events(segs) for segs in ordered]
-            for ev in (e for v in voices for e in v):
-                _clean_chord(ev, keep_top=(k == 0))
-            if len(voices) == 2:
-                _uncross(voices[0], voices[1])
-            out_staves.append(voices)
+        out_staves = [_voices(st, keep_top=(k == 0)) for k, st in enumerate(staves)] + [[], []]
         measures.append(ReducedMeasure(mel_events, label, clef, out_staves))
 
+    # an empty melody staff takes the clef of the tune that comes next, so no clef change sits
+    # inside a hidden stretch (Verovio would show the staff for it)
+    nxt = measures[-1].melody_clef if measures else "G"
+    for rm in reversed(measures):
+        if rm.mode == MELODY:
+            nxt = rm.melody_clef
+        else:
+            rm.melody_clef = nxt
     _fix_ties(measures)
     return Reduction(fs, measures, melody, warnings)
 
@@ -334,7 +549,7 @@ def _melody_clefs(fs: FullScore, melody: list[Guess], mel_segs: list[list[_Seg]]
 def _streams(measures: list[ReducedMeasure]):
     """Each voice as one list of (measure index, event), across the whole piece."""
     yield [(i, ev) for i, m in enumerate(measures) for ev in m.melody]
-    for k in (0, 1):
+    for k in range(4):
         for v in (0, 1):
             yield [
                 (i, ev)

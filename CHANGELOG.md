@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `reduce`: not every passage has a tune. Where a group plays in one rhythm (a chorale, a tutti)
+  nobody is the melody: the lines split by register into two piano systems. In the climax, with
+  several families in several rhythms, the reduction becomes an expanded piano of four staves by
+  register; each family's lines split where they lie a fifth or more apart, octave doublings of a
+  figure are left out (the bass stays) and a layer keeps its staff while it stays near it. Each
+  mode starts a new system, and an empty melody staff takes the clef of the next tune, so it
+  hides. `--pdf` keeps those breaks and hides empty staves (`condense: auto`).
 - `score2video reduce` (experimental): reduces a full orchestral score to a melody staff, labelled
   with the instrument that has the tune, over a two-staff piano part, and can engrave it to a PDF
   for review (`--pdf`, every measure numbered).

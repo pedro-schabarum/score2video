@@ -166,3 +166,107 @@ def test_beamed_chords_keep_every_attack(tmp_path):
     tk.loadFile(str(out))
     attacks = [e for e in tk.renderToTimemap({}) if e.get("on")]
     assert len(attacks) == 8
+
+
+def _chorale(measures=2):
+    """Four string lines in one rhythm, violins high and the low strings far below."""
+    notes = []
+    for m in range(measures):
+        for b in range(4):
+            notes += [_n("P1", m, b, 1, 79 - b), _n("P2", m, b, 1, 75 - b)]
+            notes += [_n("P3", m, b, 1, 55 - b), _n("P4", m, b, 1, 43 - b)]
+    return _score(notes, measures)
+
+
+def test_a_chorale_has_no_melody_and_splits_in_two_systems():
+    from score2video.reduce import BLOCKS
+
+    fs = _chorale()
+    red = reduce_score(fs, _melody(fs))  # even when violin 1 is guessed as the melody
+    for rm in red.measures:
+        assert rm.mode == BLOCKS and not rm.melody and rm.label is None
+        where = {
+            n.part: k
+            for k, voices in enumerate(rm.staves)
+            for v in voices
+            for ev in v
+            for n in ev.notes
+        }
+        assert where["P1"] in (0, 1) and where["P2"] in (0, 1)  # piano A: the violins
+        assert where["P3"] in (2, 3) and where["P4"] in (2, 3)  # piano B: viola and cello
+
+
+def test_a_tune_over_a_held_chord_keeps_its_melody():
+    from score2video.reduce import MELODY
+
+    notes = [_n("P1", m, b, 1, 79 - b) for m in range(2) for b in range(4)]
+    notes += [_n(p, m, 0, 4, pitch) for m in range(2) for p, pitch in (("P2", 67), ("P3", 60))]
+    fs = _score(notes, 2)
+    red = reduce_score(fs, _melody(fs))
+    assert [rm.mode for rm in red.measures] == [MELODY, MELODY]
+    assert all(rm.melody for rm in red.measures)
+
+
+LAYER_PARTS = [
+    Part(f"P{k + 1}", name, False)
+    for k, name in enumerate(
+        ["Flute 1", "Flute 2", "Oboe", "Clarinet", "Bassoon", "Horn 1", "Horn 2", "Trumpet"]
+        + ["Trombone", "Tuba", "Harp", "Violins 1", "Violins 2", "Violoncellos"]
+    )
+]
+
+
+def _climax(measures=2):
+    """Woodwinds in a sixteenth figure (flutes in thirds, oboe and clarinet an octave lower),
+    harp in eighths, brass in half notes, strings held: four layers at once."""
+    notes = []
+    for m in range(measures):
+        for k in range(16):
+            b, step = F(k, 4), -(k % 4)
+            for part, pitch in (("P1", 89), ("P2", 86), ("P3", 77), ("P4", 74)):
+                notes.append(_n(part, m, b, F(1, 4), pitch + step))
+        notes += [_n("P5", m, b, 1, 46) for b in range(4)]
+        notes += [_n("P11", m, F(k, 2), F(1, 2), 50 + 4 * (k % 4)) for k in range(8)]
+        for part, pitch in (("P6", 67), ("P7", 63), ("P8", 70), ("P9", 58), ("P10", 46)):
+            notes += [_n(part, m, 0, 2, pitch), _n(part, m, 2, 2, pitch + 2)]
+        for part, pitch in (("P12", 82), ("P13", 79), ("P14", 50)):
+            notes.append(_n(part, m, 0, 4, pitch))
+    ms = [Measure(str(i + 1), F(4 * i), F(4), (4, 4), key=-3) for i in range(measures)]
+    for n in notes:
+        n.onset += ms[n.measure].start
+    return FullScore(LAYER_PARTS, ms, notes)
+
+
+def test_the_climax_is_an_expanded_piano_by_register():
+    from score2video.reduce import LAYERS
+
+    fs = _climax()
+    red = reduce_score(fs, _melody(fs))
+    for rm in red.measures:
+        assert rm.mode == LAYERS and not rm.melody
+        assert rm.clefs == ("G", "G", "F", "F")
+        played = {n.part for voices in rm.staves for v in voices for ev in v for n in ev.notes}
+        assert {"P1", "P2"} <= played  # the flutes' figure, in thirds
+        assert not {"P3", "P4"} & played  # its octave below is a doubling: left out
+        assert "P11" in played  # the harp keeps its own figure
+        used = [
+            k for k, voices in enumerate(rm.staves) if any(ev.notes for v in voices for ev in v)
+        ]
+        assert len(used) >= 3
+        for voices in rm.staves:
+            assert len(voices) <= 2
+
+
+def test_each_mode_starts_a_new_system(tmp_path):
+    fs = _chorale(4)
+    melody = _melody(fs)
+    notes = [n for n in fs.notes if n.measure < 2 or n.part == "P1"]  # then the violin alone
+    fs = FullScore(fs.parts, fs.measures, notes)
+    out = tmp_path / "r.musicxml"
+    write_musicxml(reduce_score(fs, melody), out)
+    root = ET.parse(out).getroot()
+    assert [p.get("id") for p in root.findall("part")] == ["P1", "P2", "P3"]
+    breaks = [
+        m.get("number") for m in root.find("part").findall("measure") if m.find("print") is not None
+    ]
+    assert breaks == ["3"]
