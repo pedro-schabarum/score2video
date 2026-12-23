@@ -53,7 +53,7 @@ Em vez de telas que trocam, a peça inteira pode virar uma linha só:
 - `--layout scroll`: a linha corre sem parar e a música é lida a cerca de um terço da tela. O movimento é suavizado e desacelera e para junto com a gravação (rit., fermatas).
 - `--layout slide`: a linha fica parada enquanto a música atravessa a tela; perto da borda direita ela desliza para a esquerda em menos de um segundo e o trecho continua logo depois da clave.
 
-Nos dois, a clave e a armadura ficam fixas na borda esquerda e a música se apaga logo antes delas. No estilo cinematográfico cada nota surge esmaecida um pouco antes de soar e acende no ataque: `--ahead SEGUNDOS` define quanto antes (padrão 2 na rolagem e 0 nas páginas; `0` faz a nota surgir só quando soa, um valor grande mostra a linha inteira). `--auto-layout` e `--systems-per-page` não se aplicam.
+Nos dois, a clave e a armadura ficam fixas na borda esquerda (a armadura acompanha as mudanças) e a música se apaga logo antes delas. No estilo cinematográfico cada nota surge esmaecida um pouco antes de soar e acende no ataque: `--ahead SEGUNDOS` define quanto antes (padrão 2 na rolagem e 0 nas páginas; `0` faz a nota surgir só quando soa, um valor grande mostra a linha inteira). `--auto-layout` e `--systems-per-page` não se aplicam.
 
 ### Vídeo vertical (Reels, Shorts, TikTok)
 
@@ -65,6 +65,24 @@ score2video render partitura.musicxml gravacao.mp3 --style cinematic --layout st
 - `--layout stack` (cinematográfico): sistemas um embaixo do outro, o que está tocando logo abaixo do título e os próximos embaixo; a pilha sobe quando a música passa para o sistema seguinte (no mesmo tempo da troca de página, então espera notas longas) e o sistema que ficou para trás se apaga.
 - `--from` / `--to` usam só um trecho da gravação (`70`, `1:10` ou `1:10.5`); a música entra e sai com fade no corte, e `--intro` / `--outro` continuam adicionando os cartões.
 - Em vídeo vertical o `--scale` padrão segue a largura e é um pouco menor, para caberem uns três compassos por sistema; títulos que não cabem encolhem.
+### Partituras orquestrais: `reduce`
+
+Uma grade não cabe na tela. O `reduce` escreve uma redução para filmar:
+
+```bash
+score2video reduce grade.musicxml --pdf revisao.pdf     # -> grade.reduction.musicxml + .mei
+score2video sync grade.reduction.mei gravacao.mp3
+score2video render grade.reduction.mei gravacao.mp3 --anchors grade.reduction.anchors.json --style cinematic
+```
+
+- **Melodia sobre um piano.** A melodia é escolhida compasso a compasso e vai para uma pauta própria, com o nome do instrumento que a toca; o resto vai para as duas pautas do piano por linhas reais (a linha fica na mesma pauta enquanto o registro deixa; dobras da melodia saem; no máximo duas vozes por pauta).
+- **Blocos.** Onde um grupo toca junto (um coral, um tutti no mesmo ritmo) ninguém é melodia: dois sistemas de piano quando o trecho tem dois grupos a uma oitava ou mais um do outro, um sistema de três pautas para um grupo só, dobrado, em duas oitavas ou mais, e um piano no resto.
+- **Camadas.** Um clímax com várias famílias em ritmos diferentes vira um piano expandido de quatro pautas por altura; as linhas de cada família se separam onde ficam a uma quinta ou mais.
+- **Harpa ou piano** ficam numa pauta dupla só deles, com as notas como escritas (inclusive vozes que passam de uma mão para a outra). Quiálteras, apojaturas, dinâmicas e reguladores ficam.
+- Cada tipo de trecho começa um sistema novo, e as pautas vazias somem no PDF e no vídeo (layout de páginas). Um sistema alto faz o estilo cinematográfico diminuir a notação até caber.
+
+O `.mei` é o que vai para o `render`: ele marca as pautas que podem sumir. O `.musicxml` abre no MuseScore para correções; o `--pdf` grava com todos os compassos numerados, para revisar.
+
 ## Sincronia com uma gravação real
 
 ### Sincronia automática
@@ -92,9 +110,9 @@ realmente começa a soar. `examples/make_rubato.py` gera uma peça de teste e um
 com accelerando, ritardando e fermata de 3 s, e os testes conferem que cada ataque é achado em até
 60 ms.
 
-Em gravações reais a sincronia foi medida em 46 execuções de piano do MAESTRO (com o gabarito da
-ASAP: mediana de 13 ms, 83% dos tempos a menos de 100 ms) e nos corais do Bach10 (violino,
-clarinete, saxofone e fagote: mediana de 63 ms). Peças densas e com muito rubato (Chopin op. 10
+Em gravações reais a sincronia é medida com os scripts de [eval/](eval/README.md): 32 execuções de
+piano do MAESTRO (com o alinhamento nota a nota da ASAP: mediana das medianas de 17 ms, 71% dos
+ataques a menos de 100 ms, acorde final a menos de 50 ms em 23) e os corais do Bach10 (violino, clarinete, saxofone e fagote: mediana de 63 ms). Peças densas e com muito rubato (Chopin op. 10
 n.º 12, Rachmaninoff) ficam perto de 100 ms, e mais de dez notas seguidas que o detector não ouve
 podem fazer o casamento escorregar; o relatório aponta esses trechos, e âncoras na mão resolvem.
 Abra o relatório, ou confira alguns quadros com `--preview`, antes de renderizar a peça inteira.

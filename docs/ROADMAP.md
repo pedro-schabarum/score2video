@@ -19,6 +19,12 @@
   chorales): waits for the final chord after a ritardando, starts on the first note instead of
   the noise before it, survives up to ten unheard attacks in a row; a sync report page
   (`<score>.sync.html`); a warning when Verovio's timemap goes backwards.
+- **Next (0.6, unreleased)** — `score2video reduce`: orchestral reductions built from the
+  composer's review of his own scores (melody over piano, blocks in two systems or three staves,
+  layered climaxes on an expanded piano, harp/piano on their own grand staff, tuplets, grace
+  notes, dynamics); empty staves hidden in the video; one system per screen; notation shrunk
+  to fit tall systems. Faster sync (vectorised Viterbi), memory linear in the length (two-pass
+  chroma DTW), the evaluation scripts in `eval/`, key changes followed when scrolling.
 
 ## 1. Close what is open
 
@@ -34,21 +40,27 @@
 - ~~Vertical video~~ done: `--layout stack`, `--from`/`--to` excerpts.
 - ~~Sync report~~ done: `sync` writes `<score>.sync.html` with the stretches worth checking.
 - Fixture scores covering chords, tuplets, repeats, grand staff and pickup measures.
+- ~~Key changes when scrolling~~ done: the fixed header follows them. Clef changes do not yet.
+- Staves that come in and go out during the video (the composer's idea, 22/12): each passage with
+  its own staves and scale, animated between them, instead of fixed systems. It would also free
+  the reduction from fitting one static layout.
 
 ## 3. Orchestral scores
 
-- Agree on the rules of a good reduction from concrete passages first (where the existing
-  reduction falls short), then decide whether a `reduce` command belongs in this tool.
-- Cinematic display of several staves: melody staff labelled with its instrument, empty staves
-  hidden, highlight per staff.
+- ~~Rules of a good reduction from concrete passages~~ done in `reduce` (Yule, Cantiga do Mago).
+  Next: compare with the composer's hand-made reduction of the Cantiga, measure by measure.
+- ~~Several staves in the cinematic style~~ done: melody labelled, empty staves hidden.
+- Melody ties between two lines moving together: break them by the motif coming back (link with
+  the `motif-align` thesis work).
 
 ## 4. Anchor editor
 
 - A simple web page to drag anchors over the waveform and save `anchors.json`: automatic sync
   suggests, the user corrects (starting from the stretches the report lists).
-- Before serving it: a two-pass chroma DTW (coarse path, then fine frames in a band around it), so
-  memory grows with the duration instead of its square. (The Viterbi loop, ~30 s a piece with
-  `MAX_SKIP = 10`, was vectorised after 0.5.0: several times faster, same result.)
+- ~~Two-pass chroma DTW~~ done: coarse path, then fine frames within 8 s of it, used above 60
+  million cells (about 6.5 minutes against 6.5 minutes); forced on every piece it gives the same
+  results on MAESTRO and Bach10. The
+  Viterbi loop was vectorised too (several times faster, same result).
 
 ## 5. Job service (queue + workers)
 

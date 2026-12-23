@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `sync`: long pieces align their chroma in two passes, a coarse one on 0.5 s blocks and the fine
+  one within 8 s of it, so memory grows with the length instead of its square (20 minutes: 76 MB
+  instead of 2.3 GB a matrix). Used above 60 million cells; forced on every piece it gives the
+  same results on MAESTRO and Bach10.
+- `sync`: the final chord must be heard (at least 5% of the music's level): a faint sound in the
+  silence after the end no longer passes for it (Chopin op. 10 no. 10: +6.25 s to -7 ms).
+- `eval/`: MAESTRO is scored with ASAP's note alignment (every attack, by the MusicXML's note
+  ids) instead of beats spread over each measure, and each recording is cut where the piece
+  ends. `S2V_TWO_PASS=1` and `S2V_SET=NAME=value` try other settings.
 - Scrolling layouts (`scroll`, `slide`): a key signature that changes along the piece now changes
   the fixed clef and key at the left edge too, once the change has passed under it (it kept
   the opening key before). Clef changes still keep the opening clef there.

@@ -79,8 +79,8 @@ score2video render score.musicxml recording.mp3 --layout slide    # stands still
 - `slide`: the line stays still while the music crosses the screen; near the right edge it slides
   left in under a second and the passage goes on just after the clef.
 
-In both, the clef and key signature stay at the left edge and the music fades out just before
-them. In the cinematic style each note fades in, dimmed, a little before it sounds and lights up on
+In both, the clef and key signature stay at the left edge (following key changes) and the music
+fades out just before them. In the cinematic style each note fades in, dimmed, a little before it sounds and lights up on
 its attack: `--ahead SECONDS` sets how long before (default 2 when scrolling, 0 with pages; `0`
 makes notes appear only as they sound, a large value shows the whole line).
 `--auto-layout` and `--systems-per-page` do not apply.
@@ -102,6 +102,33 @@ score2video render score.musicxml recording.mp3 --style cinematic --layout stack
   fades in and out at the cut, and `--intro` / `--outro` still add the cards.
 - In a vertical frame the default `--scale` follows the width and is a little smaller, so a
   system holds about three measures; titles that would not fit shrink.
+### Orchestral scores: `reduce`
+
+A full score is too tall for a screen. `reduce` writes a reduction to film instead:
+
+```bash
+score2video reduce full-score.musicxml --pdf review.pdf     # -> full-score.reduction.musicxml + .mei
+score2video sync full-score.reduction.mei recording.mp3
+score2video render full-score.reduction.mei recording.mp3 --anchors full-score.reduction.anchors.json --style cinematic
+```
+
+- **Melody over a piano part.** The melody is guessed measure by measure and written on a staff of
+  its own, labelled with the instrument playing it; everything else goes to two piano staves by
+  real lines (a line stays on one staff while its register allows; doublings of the tune are
+  left out; at most two voices a staff).
+- **Blocks.** Where a group plays together (a chorale, a tutti in one rhythm) nobody is the
+  melody: two piano systems when the passage holds two groups an octave or more apart, one system
+  of three staves for one group in doublings over two octaves or more, else one piano.
+- **Layers.** A climax with several families in several rhythms becomes an expanded piano of four
+  staves by register; each family's lines split where they lie a fifth or more apart.
+- A **harp or piano** keeps a grand staff of its own, its notes as written (voices crossing between
+  the hands included). Tuplets, grace notes, dynamics and hairpins are kept.
+- Each kind of passage starts a new system, and empty staves hide in the PDF and in the video
+  (paged layouts). A tall system makes the cinematic style shrink the notation so it fits.
+
+The `.mei` is what `render` should get: it marks the staves that may hide. The `.musicxml` opens
+in MuseScore for corrections; `--pdf` engraves it with every measure numbered, for review.
+
 ## Synchronising with a real recording
 
 ### Automatic synchronisation
@@ -188,22 +215,23 @@ and add an anchor there.
 
 ## Status and limitations
 
-Early version (0.2). Tested with a synthetic one-staff example; scores with several staves, chords,
-tuplets, repeats and multi-movement files have **not** been exercised yet, so expect rough edges.
-Known limits:
+Version 0.5 (0.6 in the making: `reduce`). Known limits:
 
 - Verovio plays the score at its written tempo: it ignores text such as *morendo* or *rit.* and
   lengthens no fermata. A DAW or MuseScore export that slows down there needs anchors.
 - Repeats follow Verovio's playback order; if your recording does not play them, use anchors.
-- Pages are fixed-size: very dense scores need a smaller `--scale`.
-- Automatic sync is measured on real recordings: 46 piano performances from MAESTRO (scored with
-  the ASAP annotations: median 13 ms, 83% of beats within 100 ms) and the Bach10 chorales
-  (violin, clarinet, saxophone, bassoon: median 63 ms). Dense, rubato-heavy pieces (Chopin
-  op. 10 no. 12, Rachmaninoff) stay near 100 ms, and more than ten notes in a row that the
-  detector cannot hear can make the matching slip; the report points there, and anchors by hand
-  fix it. See
-  [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next and the
-  job-queue service.
+- Pages are fixed-size: very dense scores need a smaller `--scale`. In a reduction one scale is
+  chosen for the whole video, set by its tallest system.
+- Scrolling layouts keep the opening clef at the left edge (key changes are followed); a
+  reduction's staves do not hide there, since the whole piece is one system.
+- Automatic sync is measured on real recordings with the scripts in [eval/](eval/README.md):
+  32 piano performances from MAESTRO, scored with ASAP's note alignment (median of medians
+  17 ms, 71% of attacks within 100 ms, the final chord within 50 ms in 23), and the Bach10 chorales (violin, clarinet, saxophone, bassoon:
+  median 63 ms). Dense, rubato-heavy pieces stay near 100 ms, and more than ten notes in a row
+  that the detector cannot hear can make the matching slip; the report points there, and anchors
+  by hand fix it. Long pieces switch the chroma alignment to two passes, so memory grows with the
+  length instead of its square.
+- See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next and the job-queue service.
 
 ## Development
 
