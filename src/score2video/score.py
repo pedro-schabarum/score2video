@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -77,7 +78,30 @@ def _engrave(
     tk.setOptions(options)
     if not tk.loadFile(str(path)):
         raise ValueError(f"Verovio could not read {path}")
+    if options["breaks"] == "smart" and systems_per_page == 1:
+        _one_system_per_page(tk, Path(path))
     return tk
+
+
+def _one_system_per_page(tk: verovio.toolkit, path: Path) -> None:
+    """Smart breaks ignore `systemMaxPerPage`, and two short systems of a reduction can share a
+    screen. Lay out once, note the measure that opens each system, then lay out again with a
+    page break before each of them and only the encoded breaks."""
+    starts: list[str] = []
+    for n in range(1, tk.getPageCount() + 1):
+        for g in ET.fromstring(tk.renderToSVG(n)).iter():
+            if "system" in g.get("class", "").split():
+                first = next((m for m in g.iter() if "measure" in m.get("class", "").split()), None)
+                if first is not None and first.get("id"):
+                    starts.append(first.get("id"))
+    if tk.getPageCount() == len(starts):
+        return  # already one system per page
+    text = re.sub(r"<sb\b[^>]*/>", "", path.read_text(encoding="utf-8"))  # a pb opens a system
+    for mid in starts[1:]:
+        text = re.sub(rf'(<measure\b[^>]*xml:id="{re.escape(mid)}")', r"<pb/>\1", text, count=1)
+    tk.setOptions({"breaks": "encoded"})
+    if not tk.loadData(text):
+        raise ValueError(f"Verovio could not read {path}")
 
 
 def _is_reduction(path: str | Path) -> bool:

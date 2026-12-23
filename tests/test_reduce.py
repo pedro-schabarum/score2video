@@ -397,3 +397,19 @@ def test_render_keeps_the_reductions_system_breaks(tmp_path):
     assert isinstance(tk, verovio.toolkit)
     assert tk.getOptions()["breaks"] == "smart"
     assert tk.getOptions()["breaksSmartSb"] == 0.0
+
+
+def test_a_reduction_in_the_video_has_one_system_per_screen(tmp_path):
+    from score2video.layout import parse_page
+    from score2video.reduce_xml import write_mei
+    from score2video.score import load_score
+
+    fs = _chorale(12)  # blocks, then the violin alone: short systems that could share a screen
+    notes = [n for n in fs.notes if n.measure < 6 or n.part == "P1"]
+    fs = FullScore(fs.parts, fs.measures, notes)
+    xml, mei = tmp_path / "r.musicxml", tmp_path / "r.mei"
+    write_musicxml(reduce_score(fs, _melody(fs)), xml)
+    write_mei(xml, mei)
+    score = load_score(mei, systems_per_page=1)
+    assert all(len(parse_page(svg).systems) == 1 for svg in score.pages)
+    assert len(score.measure_ids) == 12
