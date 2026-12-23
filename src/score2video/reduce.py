@@ -336,16 +336,35 @@ def modes(
     return out
 
 
-def _split_blocks(lines: dict[Line, list[_Seg]]) -> tuple[list[list[_Seg]], list[list[_Seg]]]:
-    """Upper and lower group of a block, at the widest jump between the lines' registers."""
+def _split_blocks(
+    lines: dict[Line, list[_Seg]], fam: dict[str, str] | None = None
+) -> tuple[list[list[_Seg]], list[list[_Seg]]]:
+    """Upper and lower group of a block, at the widest jump between the lines' registers.
+
+    A split that leaves one line alone, away from the rest of its section on the other side
+    (the flute over oboes, clarinets and bassoon), is not taken: the next jump is tried, and
+    with none left the block stays together."""
     ordered = sorted(lines.values(), key=lambda own: -_mean_pitch(own))
     if len(ordered) < 2:
         return ordered, []
     means = [_mean_pitch(own) for own in ordered]
-    gap, k = max((means[j] - means[j + 1], j + 1) for j in range(len(means) - 1))
-    if gap < SPLIT_GAP:
-        return ordered, []
-    return ordered[:k], ordered[k:]
+    cuts = sorted(((means[j] - means[j + 1], j + 1) for j in range(len(means) - 1)), reverse=True)
+
+    def stranded(alone: list[_Seg], others: list[list[_Seg]]) -> bool:
+        if fam is None:
+            return False
+        return any(fam[o[0].line[0]] == fam[alone[0].line[0]] for o in others)
+
+    for gap, k in cuts:
+        if gap < SPLIT_GAP:
+            break
+        upper, lower = ordered[:k], ordered[k:]
+        if len(upper) == 1 and stranded(upper[0], lower):
+            continue
+        if len(lower) == 1 and stranded(lower[0], upper):
+            continue
+        return upper, lower
+    return ordered, []
 
 
 def _block_layouts(segments: list[list[_Seg]], mode_of: list[str]) -> list[str | None]:
@@ -566,7 +585,7 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
             staves: list[list[list[_Seg]]] = [[], [], [], []]
             keep = (True, False, True, False)
             if mode == BLOCKS and layout[i] == "two":
-                upper, lower = _split_blocks(lines)
+                upper, lower = _split_blocks(lines, fam)
                 staves = _treble_bass(upper) + _treble_bass(lower)
                 _fit_two_voices(staves[:2], m.number, names, warnings)
                 _fit_two_voices(staves[2:], m.number, names, warnings)

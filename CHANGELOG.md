@@ -7,6 +7,9 @@
   the instrument with most notes in it there (the melody from the one playing it), so a marking
   the whole orchestra shares is written once; a dynamic already in force is not repeated and a
   hairpin always closes. Only tempo words stay above the top staff.
+- `reduce`: a block is not split in two systems where that would leave one line alone, away from
+  the rest of its section (a flute over the other woodwinds): the next jump is tried, or the
+  block stays together.
 - `reduce`: not every passage has a tune. Where a group plays in one rhythm (a chorale, a tutti)
   nobody is the melody: the lines split by register into two piano systems. In the climax, with
   several families in several rhythms, the reduction becomes an expanded piano of four staves by

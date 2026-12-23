@@ -449,3 +449,20 @@ def test_a_hairpin_closes_when_its_part_stops():
     fs.marks = [Mark("P2", F(1), "wedge", "diminuendo", 0)]
     red = reduce_score(fs, _melody(fs))
     assert red.measures[1].marks[1] == [(F(0), "wedge", "stop")]
+
+
+def test_a_block_split_does_not_strand_one_line_from_its_section():
+    from score2video.reduce import _by_line, _segments, _split_blocks
+
+    parts = [Part("P1", "Flute", False), Part("P2", "Oboe", False), Part("P3", "Clarinet", False)]
+    parts += [Part("P4", "Bassoon", False)]
+    notes = [_n("P1", 0, 0, 4, 81)]  # the flute holds high...
+    for b in range(4):  # ...over the rest of the woodwinds, a tenth and more below
+        notes += [_n("P2", 0, b, 1, 65 + b), _n("P3", 0, b, 1, 62 + b), _n("P4", 0, b, 1, 50 + b)]
+    ms = [Measure("1", F(0), F(4), (4, 4), key=-3)]
+    fs = FullScore(parts, ms, notes)
+    fam = {p.id: "woodwinds" for p in parts}
+    upper, lower = _split_blocks(_by_line(_segments(fs)[0]), fam)
+    assert lower == [] and len(upper) == 4  # one group: the woodwinds stay together
+    upper, lower = _split_blocks(_by_line(_segments(fs)[0]))  # without families: the jump wins
+    assert len(upper) == 1
