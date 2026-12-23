@@ -1,0 +1,24 @@
+<div id="syncs">
+{% if runs %}
+<table class="runs">
+  <thead><tr><th>Nº</th><th>Quando</th><th>Método</th><th>Ouvidos</th><th>1ª nota</th><th>Deriva</th><th>A conferir</th><th></th></tr></thead>
+  <tbody>
+  {% for run in runs %}
+  {% set m = run.metrics %}
+  <tr{% if run.score_asset_id != current_score_id %} class="stale" title="feita com uma partitura que já foi trocada"{% endif %}>
+    <td><a href="/projects/{{ project_id }}/syncs/{{ run.number }}">nº {{ run.number }}</a></td>
+    <td>{{ run.created_at | when }}</td>
+    <td>{{ run.method | method }}</td>
+    <td>{{ (m.heard_share * 100) | round | int }}%</td>
+    <td>{% if m.first_note %}{{ "%.2f" | format(m.first_note.time) }} s{% endif %}</td>
+    <td>{{ "%.2f" | format(m.max_drift) }} s</td>
+    <td>{{ m.stretches }}</td>
+    <td>{% set v = versions.get(run.anchor_set_id) %}{% if v %}<a href="/api/projects/{{ project_id }}/anchors/{{ v }}/download">âncoras v{{ v }}</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">Nenhuma sincronia ainda.</p>
+{% endif %}
+</div>

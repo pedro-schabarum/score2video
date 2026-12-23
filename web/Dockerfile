@@ -1,4 +1,4 @@
-# One image for the API and (from W2) the workers. Build from the repo root:
+# One image for the API and the workers (`python -m app.worker`). Build from the repo root:
 #   docker build -f web/Dockerfile -t score2video-web .
 FROM python:3.12-slim
 

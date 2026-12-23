@@ -2,15 +2,18 @@
 
 import uuid
 
+import redis
 import score2video
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app
+from app.api.jobs import router as jobs_router
 from app.auth import UserRead, backend, current_user, fastapi_users
 from app.config import Settings
 from app.db import get_session
+from app.deps import get_app_settings, get_redis, get_storage
 from app.models import AssetStatus, User
 from app.schemas import (
     AssetRead,
@@ -21,6 +24,7 @@ from app.schemas import (
     UploadRequest,
     UploadTicket,
 )
+from app.services import jobs as jobs_svc
 from app.services import projects as svc
 from app.services.storage import Storage
 
@@ -31,17 +35,11 @@ router.include_router(
 )
 
 
-def get_storage(request: Request) -> Storage:
-    return request.app.state.storage
-
-
-def get_app_settings(request: Request) -> Settings:
-    return request.app.state.settings
-
-
 @router.get("/health", tags=["meta"])
 async def health(
-    db: AsyncSession = Depends(get_session), storage: Storage = Depends(get_storage)
+    request: Request,
+    db: AsyncSession = Depends(get_session),
+    storage: Storage = Depends(get_storage),
 ) -> dict:
     try:
         await db.execute(text("select 1"))
@@ -49,10 +47,15 @@ async def health(
     except Exception:  # noqa: BLE001  (health reports, never raises)
         db_ok = False
     storage_ok = await storage.ping()
+    try:
+        redis_ok = bool(await request.app.state.aredis.ping())
+    except Exception:  # noqa: BLE001
+        redis_ok = False
     return {
-        "status": "ok" if db_ok and storage_ok else "degraded",
+        "status": "ok" if db_ok and storage_ok and redis_ok else "degraded",
         "database": db_ok,
         "storage": storage_ok,
+        "redis": redis_ok,
         "core_version": score2video.__version__,
         "web_version": app.__version__,
     }
@@ -102,7 +105,10 @@ async def delete_project(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_session),
     storage: Storage = Depends(get_storage),
+    conn: redis.Redis = Depends(get_redis),
 ):
+    await svc.get_project(db, user, project_id)  # 404 before stopping anything
+    await jobs_svc.stop_project_jobs(db, conn, project_id)
     await svc.delete_project(db, storage, user, project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -136,9 +142,15 @@ async def finish_upload(
     db: AsyncSession = Depends(get_session),
     storage: Storage = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
+    conn: redis.Redis = Depends(get_redis),
 ):
-    # W2: this is where the validation job (`info`, ffprobe) gets queued.
-    return await svc.finish_upload(db, storage, settings, user, project_id, asset_id)
+    """Then a validation job checks the file (`info` of the score, ffprobe on the audio);
+    its outcome lands in the asset's `checked_at`, `check_error` and `meta`."""
+    asset, confirmed = await svc.finish_upload(db, storage, settings, user, project_id, asset_id)
+    if confirmed:
+        project = await svc.get_project(db, user, project_id)
+        await jobs_svc.validate(db, conn, settings, project, asset)
+    return asset
 
 
 @projects.get("/{project_id}/assets/{asset_id}/download", response_model=DownloadLink)
@@ -163,3 +175,4 @@ async def download_asset(
 
 
 router.include_router(projects)
+router.include_router(jobs_router)

@@ -1,0 +1,4 @@
+{# A job that follows itself: while it runs, the server pushes the new HTML (SSE). #}
+<div class="job-box"{% if not job.terminal %} hx-ext="sse" sse-connect="/projects/{{ project_id }}/jobs/{{ job.id }}/events" sse-swap="job" sse-close="done"{% endif %}>
+  {% include "partials/job.html" %}
+</div>

@@ -100,6 +100,7 @@ async def delete_project(
     await db.delete(project)
     await db.commit()
     await storage.delete(*keys)
+    await storage.delete_prefix(f"projects/{project_id}/")  # reports, and anything else
 
 
 async def start_upload(
@@ -151,14 +152,14 @@ async def finish_upload(
     project_id: uuid.UUID,
     asset_id: uuid.UUID,
 ) -> Asset:
-    """Checks that the file arrived, marks it uploaded and drops the older asset
-    of the same kind (row and object)."""
+    """Checks that the file arrived, marks it uploaded and drops the older asset of the
+    same kind (row and object). Returns (asset, confirmed now); a repeated call is a no-op."""
     project = await get_project(db, user, project_id)
     asset = next((a for a in project.assets if a.id == asset_id), None)
     if asset is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "asset not found")
     if asset.status == AssetStatus.uploaded:
-        return asset
+        return asset, False
 
     info = await storage.head(asset.key)
     if info is None:
@@ -185,7 +186,7 @@ async def finish_upload(
     await db.commit()
     await storage.delete(*(a.key for a in older))
     await db.refresh(asset)
-    return asset
+    return asset, True
 
 
 def current_assets(project: Project) -> dict[AssetKind, Asset]:

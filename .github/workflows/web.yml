@@ -24,6 +24,7 @@ jobs:
         ports: ["6379:6379"]
     env:
       S2V_TEST_DATABASE_URL: postgresql+psycopg://s2v:s2v@localhost:5432/s2v_test
+      S2V_TEST_REDIS_URL: redis://localhost:6379/1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -59,3 +60,4 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm score2video-web python -c "from app.main import create_app; create_app()"
+          docker run --rm score2video-web python -c "import app.jobs.tasks, app.worker"

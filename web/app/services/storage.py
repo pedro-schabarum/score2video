@@ -3,6 +3,7 @@ browser posts them straight to the storage with a pre-signed form."""
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 import boto3
 from botocore.client import Config
@@ -88,6 +89,44 @@ class Storage:
         await run_in_threadpool(
             self._client.delete_objects, Bucket=self.bucket, Delete={"Objects": objects}
         )
+
+    async def delete_prefix(self, prefix: str) -> None:
+        """Every object under `prefix` (a project's reports, renders...)."""
+
+        def run() -> None:
+            pages = self._client.get_paginator("list_objects_v2").paginate(
+                Bucket=self.bucket, Prefix=prefix
+            )
+            for page in pages:
+                objects = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+                if objects:
+                    self._client.delete_objects(Bucket=self.bucket, Delete={"Objects": objects})
+
+        await run_in_threadpool(run)
+
+    async def read(self, key: str) -> bytes | None:
+        """A small object (a report), whole; None when it is not there."""
+        try:
+            r = await run_in_threadpool(self._client.get_object, Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        return await run_in_threadpool(r["Body"].read)
+
+    # --- synchronous, for the job workers ------------------------------------------------
+
+    def download_to(self, key: str, path: Path) -> None:
+        self._client.download_file(self.bucket, key, str(path))
+
+    def put_bytes(self, key: str, data: bytes, content_type: str) -> None:
+        self._client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+
+    def delete_sync(self, *keys: str) -> None:
+        if keys:
+            self._client.delete_objects(
+                Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys]}
+            )
 
     async def ping(self) -> bool:
         try:

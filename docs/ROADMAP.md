@@ -68,6 +68,10 @@
   callback, cancelling, report as JSON, note times, render options from JSON, stable ids).
 - ~~App skeleton~~ done (`web/`, W1): FastAPI, PostgreSQL + Alembic, login with closed sign-up,
   projects, uploads straight to S3/MinIO with pre-signed forms, docker-compose, its own CI.
+- ~~First jobs~~ done (W2): RQ workers on the `fast` queue check each upload (defusedxml + `info`,
+  ffprobe, image size) and run `sync`; progress goes to the page live (server-sent events + HTMX);
+  each sync keeps its report (JSON + HTML) and a versioned set of anchors; jobs can be canceled
+  and say why they failed (time limit, bad file).
 
 Goal: rendering a video takes tens of seconds to minutes, so it should not run inside an HTTP request.
 The point of this phase is the backend plumbing around the existing core, not new music features.

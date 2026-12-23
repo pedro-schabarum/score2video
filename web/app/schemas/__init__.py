@@ -3,7 +3,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import AssetKind, AssetStatus
+from app.models import AnchorOrigin, AssetKind, AssetStatus, JobKind, JobStatus
 
 
 class ProjectCreate(BaseModel):
@@ -28,6 +28,9 @@ class AssetRead(BaseModel):
     content_type: str
     size: int | None
     meta: dict
+    sha256: str | None
+    checked_at: datetime | None
+    check_error: str | None
     created_at: datetime
     uploaded_at: datetime | None
 
@@ -63,3 +66,54 @@ class UploadTicket(BaseModel):
 class DownloadLink(BaseModel):
     url: str
     expires_in: int
+
+
+class JobRead(BaseModel):
+    """`events` streams the job (server-sent events, `event: job`, JSON) until it ends."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    project_id: uuid.UUID
+    kind: JobKind
+    status: JobStatus
+    stage: str
+    progress: float
+    params: dict
+    result: dict
+    error: str | None
+    core_version: str
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    events: str = ""
+
+
+class SyncRunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    number: int
+    method: str
+    metrics: dict
+    job_id: uuid.UUID | None
+    anchor_set_id: uuid.UUID | None
+    score_asset_id: uuid.UUID | None
+    audio_asset_id: uuid.UUID | None
+    core_version: str
+    created_at: datetime
+
+
+class AnchorSetSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    version: int
+    origin: AnchorOrigin
+    parent_id: uuid.UUID | None
+    score_asset_id: uuid.UUID | None
+    created_at: datetime
+
+
+class AnchorSetRead(AnchorSetSummary):
+    anchors: list[dict]

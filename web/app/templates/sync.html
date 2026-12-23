@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Sincronia nº {{ run.number }} · {{ project.title }} · score2video{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}">← {{ project.title }}</a></p>
+<h1>Sincronia nº {{ run.number }}</h1>
+{% set m = run.metrics %}
+<section class="card">
+  <dl class="facts">
+    <dt>Método</dt><dd>{{ run.method | method }}</dd>
+    <dt>Ataques ouvidos</dt><dd>{{ m.heard }} de {{ m.total }} ({{ (m.heard_share * 100) | round | int }}%)</dd>
+    {% if m.first_note %}<dt>1ª nota</dt><dd>{{ "%.2f" | format(m.first_note.time) }} s (c. {{ m.first_note.measure }})</dd>{% endif %}
+    <dt>Maior deriva do tempo escrito</dt><dd>{{ "%.2f" | format(m.max_drift) }} s</dd>
+    <dt>Tempo local</dt><dd>{{ "%.2f" | format(m.rate_spread[0]) }}× a {{ "%.2f" | format(m.rate_spread[1]) }}×</dd>
+    <dt>Âncoras</dt><dd>{{ m.anchors }}{% if anchor_version %} · <a href="/api/projects/{{ project.id }}/anchors/{{ anchor_version }}/download">baixar (v{{ anchor_version }})</a>{% endif %}</dd>
+    <dt>Feita em</dt><dd>{{ run.created_at | when }} · {{ "%.1f" | format(m.seconds) }} s · core {{ run.core_version }}</dd>
+  </dl>
+  {% if m.timemap_warning %}<p class="error">{{ m.timemap_warning }}</p>{% endif %}
+  {% if stale %}<p class="error">Esta sincronia foi feita com uma partitura que já foi trocada.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Trechos a conferir ({{ stretches | length }})</h2>
+  {% if stretches %}
+  <table class="runs">
+    <thead><tr><th>Compassos</th><th>Tempo</th><th>Tipo</th><th>Detalhe</th></tr></thead>
+    <tbody>
+    {% for s in stretches %}
+    <tr>
+      <td>c. {{ s.first.measure }}{% if s.last.measure != s.first.measure %}–{{ s.last.measure }}{% endif %}</td>
+      <td>{{ s.start | clock }}–{{ s.end | clock }}</td>
+      <td>{{ s.kind | stretch_kind }}</td>
+      <td class="muted">{{ s.detail }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Nada a conferir.</p>
+  {% endif %}
+</section>
+
+<section class="report">
+  <iframe src="/projects/{{ project.id }}/syncs/{{ run.number }}/report.html" title="Relatório da sincronia" sandbox></iframe>
+  <p class="muted"><a href="/projects/{{ project.id }}/syncs/{{ run.number }}/report.html" target="_blank">Abrir o relatório numa aba</a> · <a href="/api/projects/{{ project.id }}/syncs/{{ run.number }}/report">dados (JSON)</a></p>
+</section>
+{% endblock %}

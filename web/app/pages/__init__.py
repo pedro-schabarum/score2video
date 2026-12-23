@@ -1,10 +1,14 @@
-"""HTML pages (Jinja2). They call the same services as the JSON API."""
+"""HTML pages (Jinja2 + HTMX). They call the same services as the JSON API."""
 
+import json
 import uuid
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Form, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+import redis
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.templating import Jinja2Templates
 from fastapi_users.authentication import Strategy
@@ -18,13 +22,92 @@ from app.auth import (
     optional_user,
     optional_user_token,
 )
+from app.config import Settings
 from app.db import get_session
-from app.models import AssetKind, User
+from app.deps import get_app_settings, get_redis, get_storage
+from app.jobs.state import snapshot
+from app.models import AssetKind, JobKind, Project, User
 from app.schemas import ProjectCreate
+from app.services import jobs as jobs_svc
 from app.services import projects as svc
+from app.services.events import job_stream, sse
+from app.services.storage import Storage
 
 templates = Jinja2Templates(directory=Path(__file__).resolve().parent.parent / "templates")
 router = APIRouter(include_in_schema=False)
+
+TZ = ZoneInfo("America/Sao_Paulo")  # one user for now; per-user zones can come with W5
+STAGES = {
+    "start": "começando",
+    "download": "baixando os arquivos",
+    "check": "conferindo o arquivo",
+    "engrave": "lendo a partitura",
+    "decode": "lendo o áudio",
+    "onsets": "achando os ataques",
+    "chroma": "comparando as alturas",
+    "match": "casando os ataques",
+    "finish": "acertando o fim",
+    "report": "montando o relatório",
+    "done": "pronto",
+}
+STATUSES = {
+    "queued": "na fila",
+    "running": "rodando",
+    "succeeded": "pronto",
+    "failed": "falhou",
+    "canceled": "cancelado",
+}
+
+
+def _clock(seconds: float) -> str:
+    m, s = divmod(max(seconds, 0.0), 60)
+    return f"{int(m)}:{s:04.1f}"
+
+
+def _asset_meta(meta: dict) -> str:
+    if "measures" in meta:
+        return f"{meta['measures']} compassos, {_clock(meta['duration'])} no tempo escrito"
+    if "codec" in meta:
+        return f"{_clock(meta['duration'])}, {meta['codec']}, {meta['sample_rate']} Hz"
+    if "width" in meta:
+        return f"{meta['width']}×{meta['height']} {meta['format']}"
+    return ""
+
+
+def _when(dt: datetime) -> str:
+    return dt.astimezone(TZ).strftime("%d/%m %H:%M")
+
+
+templates.env.filters.update(
+    stage=lambda s: STAGES.get(s, s),
+    job_status=lambda s: STATUSES.get(s, s),
+    method=lambda m: {"onsets": "ataques", "chroma": "croma"}.get(m, m),
+    stretch_kind=lambda k: {"unheard": "não ouvidos", "tempo": "salto de tempo"}.get(k, k),
+    clock=_clock,
+    asset_meta=_asset_meta,
+    when=_when,
+)
+
+
+def _is_htmx(request: Request) -> bool:
+    return request.headers.get("HX-Request") == "true"
+
+
+def _fragment(request: Request, name: str, context: dict) -> HTMLResponse:
+    return templates.TemplateResponse(request, name, context)
+
+
+async def _syncs_context(db: AsyncSession, user: User, project: Project) -> dict:
+    runs = await jobs_svc.list_syncs(db, user, project.id)
+    sets = await jobs_svc.list_anchor_sets(db, user, project.id)
+    score = svc.current_assets(project).get(AssetKind.score)
+    return {
+        "runs": runs,
+        "versions": {a.id: a.version for a in sets},
+        "project_id": project.id,
+        "current_score_id": score.id if score else None,
+    }
+
 
 UPLOAD_KINDS = [
     (AssetKind.score, "Partitura", "MusicXML (.musicxml, .xml, .mxl)"),
@@ -121,13 +204,176 @@ async def project_page(
     if user is None:
         return _to_login()
     project = await svc.get_project(db, user, project_id)
+    current = svc.current_assets(project)
+    jobs = await jobs_svc.list_jobs(db, user, project_id, limit=50)
+    checks: dict[str, dict] = {}
+    for job in reversed(jobs):  # oldest first: the newest check of an asset wins
+        if job.kind == JobKind.validate:
+            checks[job.params.get("asset_id", "")] = snapshot(job)
+    live_sync = next(
+        (j for j in jobs if j.kind == JobKind.sync and not snapshot(j)["terminal"]), None
+    )
+    blocker = ""
+    if AssetKind.score not in current or AssetKind.audio not in current:
+        blocker = "Envie a partitura e o áudio primeiro."
+    elif current[AssetKind.score].check_error or current[AssetKind.audio].check_error:
+        blocker = "A partitura ou o áudio não passou na conferência."
     return templates.TemplateResponse(
         request,
         "project.html",
         {
             "user": user,
             "project": project,
-            "current": svc.current_assets(project),
+            "current": current,
             "kinds": UPLOAD_KINDS,
+            "checks": checks,
+            "sync_job": snapshot(live_sync) if live_sync else None,
+            "can_sync": not blocker,
+            "sync_blocker": blocker,
+            **await _syncs_context(db, user, project),
         },
+    )
+
+
+@router.post("/projects/{project_id}/sync")
+async def start_sync_form(
+    request: Request,
+    project_id: uuid.UUID,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+    conn: redis.Redis = Depends(get_redis),
+    settings: Settings = Depends(get_app_settings),
+):
+    if user is None:
+        return _to_login()
+    try:
+        job, _ = await jobs_svc.start_sync(db, conn, settings, user, project_id)
+    except HTTPException as e:
+        if e.status_code == status.HTTP_404_NOT_FOUND or not _is_htmx(request):
+            raise
+        return _fragment(request, "partials/message.html", {"text": e.detail, "error": True})
+    if not _is_htmx(request):
+        return RedirectResponse(f"/projects/{project_id}", status_code=303)
+    return _fragment(
+        request, "partials/job_box.html", {"job": snapshot(job), "project_id": project_id}
+    )
+
+
+async def _project_job(db, user, project_id: uuid.UUID, job_id: uuid.UUID):
+    job = await jobs_svc.get_job(db, user, job_id)
+    if job.project_id != project_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
+    return job
+
+
+@router.get("/projects/{project_id}/jobs/{job_id}/events")
+async def job_events_html(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    """The job as HTML fragments for the HTMX sse extension (`event: job`), then
+    `event: done` once it has finished, which closes the connection on the page."""
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED)
+    await _project_job(db, user, project_id, job_id)
+    fragment = templates.get_template("partials/job.html")
+
+    def fmt(state: dict) -> str:
+        out = sse("job", fragment.render(job=state, project_id=project_id).strip())
+        return out + sse("done", "") if state["terminal"] else out
+
+    return StreamingResponse(
+        job_stream(request.app, job_id, fmt),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/projects/{project_id}/jobs/{job_id}/cancel")
+async def cancel_job_form(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+    conn: redis.Redis = Depends(get_redis),
+):
+    if user is None:
+        return _to_login()
+    await _project_job(db, user, project_id, job_id)
+    job = await jobs_svc.cancel(db, conn, user, job_id)
+    if not _is_htmx(request):
+        return RedirectResponse(f"/projects/{project_id}", status_code=303)
+    return _fragment(request, "partials/job.html", {"job": snapshot(job), "project_id": project_id})
+
+
+@router.get("/projects/{project_id}/syncs", response_class=HTMLResponse)
+async def syncs_fragment(
+    request: Request,
+    project_id: uuid.UUID,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED)
+    project = await svc.get_project(db, user, project_id)
+    return _fragment(request, "partials/syncs.html", await _syncs_context(db, user, project))
+
+
+@router.get("/projects/{project_id}/syncs/{number}", response_class=HTMLResponse)
+async def sync_page(
+    request: Request,
+    project_id: uuid.UUID,
+    number: int,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+):
+    if user is None:
+        return _to_login()
+    project = await svc.get_project(db, user, project_id)
+    run = await jobs_svc.get_sync(db, user, project_id, number)
+    raw = await storage.read(run.report_key)
+    stretches = json.loads(raw)["stretches"] if raw else []
+    sets = {a.id: a.version for a in await jobs_svc.list_anchor_sets(db, user, project_id)}
+    score = svc.current_assets(project).get(AssetKind.score)
+    return templates.TemplateResponse(
+        request,
+        "sync.html",
+        {
+            "user": user,
+            "project": project,
+            "run": run,
+            "stretches": stretches,
+            "anchor_version": sets.get(run.anchor_set_id),
+            "stale": score is None or score.id != run.score_asset_id,
+        },
+    )
+
+
+# The report is HTML made by the core from the data; it has no scripts, and this keeps it so.
+REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+
+
+@router.get("/projects/{project_id}/syncs/{number}/report.html")
+async def sync_report_html(
+    project_id: uuid.UUID,
+    number: int,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+):
+    if user is None:
+        return _to_login()
+    run = await jobs_svc.get_sync(db, user, project_id, number)
+    data = await storage.read(run.report_html_key)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "report missing from the storage")
+    return Response(
+        data,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Security-Policy": REPORT_CSP, "X-Frame-Options": "SAMEORIGIN"},
     )

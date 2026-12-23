@@ -26,6 +26,19 @@ services:
       redis: { condition: service_started }
       minio: { condition: service_started }
 
+  # Validation and sync jobs (RQ, fast queue). Each job runs in its own forked process.
+  # More of them: docker compose up --scale worker-fast=2
+  worker-fast:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    command: python -m app.worker fast
+    environment: *env
+    depends_on:
+      api: { condition: service_started }  # the API runs the migrations
+      redis: { condition: service_started }
+      minio: { condition: service_started }
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -39,7 +52,7 @@ services:
       interval: 2s
       retries: 30
 
-  # The job queue (RQ) starts using it in W2.
+  # Job queue (RQ) and live job progress (pub/sub).
   redis:
     image: redis:7-alpine
     ports: ["6379:6379"]

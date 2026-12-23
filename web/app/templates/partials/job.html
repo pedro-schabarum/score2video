@@ -1,0 +1,27 @@
+{# One job, as the page shows it. `job` is a snapshot (app.jobs.state.snapshot). #}
+{% set live = not job.terminal %}
+<div class="job job-{{ job.status }}">
+  {% if live or job.kind != 'validate' or job.status != 'succeeded' %}
+  <div class="row">
+    <span class="badge {{ 'ok' if job.status == 'succeeded' else ('err' if job.status in ('failed', 'canceled') else 'run') }}">{{ job.status | job_status }}</span>
+    {% if live %}<span class="muted">{{ job.stage | stage }}{% if job.progress %} · {{ (job.progress * 100) | round | int }}%{% endif %}</span>{% endif %}
+    {% if live %}
+    <button class="link" hx-post="/projects/{{ project_id }}/jobs/{{ job.id }}/cancel" hx-target="closest .job-box" hx-swap="innerHTML">Cancelar</button>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if live %}<progress max="1" value="{{ job.progress }}"></progress>{% endif %}
+  {% if job.error %}<p class="error">{{ job.error }}</p>{% endif %}
+  {% if job.status == 'succeeded' and job.kind == 'sync' and job.result.number %}
+    {% set m = job.result.metrics %}
+    <p>
+      <a href="/projects/{{ project_id }}/syncs/{{ job.result.number }}">Ver o relatório da sincronia nº {{ job.result.number }}</a>
+      <span class="muted">· {{ m.heard }} de {{ m.total }} ataques ouvidos · {{ m.stretches }} trecho{{ 's' if m.stretches != 1 }} a conferir</span>
+    </p>
+    <div hx-get="/projects/{{ project_id }}/syncs" hx-trigger="load" hx-target="#syncs" hx-swap="outerHTML"></div>
+  {% endif %}
+  {% if job.status == 'succeeded' and job.kind == 'validate' %}
+    {% if job.result.ok %}<p class="ok">conferido{% if job.result.meta %} · {{ job.result.meta | asset_meta }}{% endif %}</p>
+    {% else %}<p class="error">{{ job.result.error }}</p>{% endif %}
+  {% endif %}
+</div>

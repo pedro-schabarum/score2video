@@ -18,6 +18,14 @@
         <a href="#" class="download" data-asset="{{ asset.id }}">{{ asset.filename }}</a>
         <span class="muted">{{ "%.1f"|format(asset.size / 1048576) }} MB</span>
       </p>
+      {% set check = checks.get(asset.id|string) %}
+      {% if asset.check_error %}
+        <p class="error">{{ asset.check_error }}</p>
+      {% elif asset.checked_at %}
+        <p class="ok">conferido{% if asset.meta %} · {{ asset.meta | asset_meta }}{% endif %}</p>
+      {% elif check %}
+        {% with job = check, project_id = project.id %}{% include "partials/job_box.html" %}{% endwith %}
+      {% endif %}
     {% else %}
       <p class="muted">{{ hint }}</p>
     {% endif %}
@@ -30,6 +38,24 @@
   </div>
   {% endfor %}
 </section>
-<p class="muted">Próximos passos (sync, conferir, render) chegam nas próximas etapas.</p>
+
+<section class="card">
+  <h2>Sincronia</h2>
+  <p class="muted">Casa a partitura com a gravação e gera as âncoras e o relatório (o <code>sync</code> da linha de comando).</p>
+  <form method="post" action="/projects/{{ project.id }}/sync" hx-post="/projects/{{ project.id }}/sync" hx-target="#sync-job" hx-swap="innerHTML" class="row">
+    <button type="submit"{% if not can_sync %} disabled title="{{ sync_blocker }}"{% endif %}>Sincronizar</button>
+    {% if not can_sync %}<span class="muted">{{ sync_blocker }}</span>{% endif %}
+  </form>
+  <div id="sync-job">
+    {% if sync_job %}{% with job = sync_job, project_id = project.id %}{% include "partials/job_box.html" %}{% endwith %}{% endif %}
+  </div>
+  <h3>Sincronias</h3>
+  {% include "partials/syncs.html" %}
+</section>
+<p class="muted">Editor de âncoras e render chegam nas próximas etapas.</p>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', path='upload.js') }}"></script>{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', path='vendor/htmx-2.0.11.min.js') }}"></script>
+<script src="{{ url_for('static', path='vendor/htmx-ext-sse-2.2.4.min.js') }}"></script>
+<script src="{{ url_for('static', path='upload.js') }}"></script>
+{% endblock %}

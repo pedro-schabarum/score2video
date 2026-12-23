@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, String, Uuid
+from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -64,8 +64,13 @@ class Asset(Base):
     content_type: Mapped[str] = mapped_column(String(100))
     size: Mapped[int | None] = mapped_column(BigInteger, default=None)
     etag: Mapped[str | None] = mapped_column(String(100), default=None)
-    # Filled by the validation job (W2): `info` of the score, duration of the audio...
+    # Filled by the validation job: `info` of the score, duration of the audio, image size.
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    sha256: Mapped[str | None] = mapped_column(String(64), default=None)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Why the validation refused the file (a message for the person); None = fine or not
+    # checked yet (see `checked_at`).
+    check_error: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 

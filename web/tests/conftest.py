@@ -1,25 +1,32 @@
-"""Test setup: a real database migrated with Alembic and a real S3 server (moto).
+"""Test setup: a real database migrated with Alembic, a real S3 server (moto) and Redis.
 
 Database: S2V_TEST_DATABASE_URL (PostgreSQL in CI), or a SQLite file when unset.
 Storage: moto's S3 server on a free port, a fresh bucket per test, so pre-signed
-forms are posted over real HTTP exactly like the browser does."""
+forms are posted over real HTTP exactly like the browser does.
+Redis: S2V_TEST_REDIS_URL (a real server in CI, flushed per test), or fakeredis. Jobs run
+in the test's own process (`run_jobs`), through RQ, against the same database and storage."""
 
 import os
 import socket
 import uuid
 from pathlib import Path
 
+import fakeredis
 import httpx
 import pytest
+import redis
 from alembic import command
 from alembic.config import Config
 from moto.server import ThreadedMotoServer
+from rq import Queue, SimpleWorker
 from sqlalchemy import create_engine, text
 
 from app.cli import create_user
 from app.config import Settings
-from app.db import Base
+from app.db import Base, make_sync_sessionmaker
+from app.jobs.runtime import Runtime, set_runtime
 from app.main import create_app
+from app.queue import FAST
 
 WEB = Path(__file__).resolve().parent.parent
 PASSWORD = "correct horse battery"
@@ -79,6 +86,8 @@ def settings(database_url, s3_endpoint) -> Settings:
         max_score_mb=1,
         max_audio_mb=2,
         max_art_mb=1,
+        redis_url=os.environ.get("S2V_TEST_REDIS_URL", "redis://unused:6379/0"),
+        sse_keepalive=0.3,
     )
 
 
@@ -86,7 +95,17 @@ def settings(database_url, s3_endpoint) -> Settings:
 def app(settings):
     application = create_app(settings)
     application.state.storage.ensure_bucket()
+    if os.environ.get("S2V_TEST_REDIS_URL"):
+        application.state.redis.flushdb()
+    else:
+        server = fakeredis.FakeServer()
+        application.state.redis = fakeredis.FakeRedis(server=server)
+        application.state.aredis = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    engine, sessions = make_sync_sessionmaker(settings.database_url)
+    set_runtime(Runtime(settings, sessions, application.state.storage, application.state.redis))
     yield application
+    set_runtime(None)
+    engine.dispose()
     engine = create_engine(_sync_url(settings.database_url))
     with engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
@@ -116,3 +135,12 @@ async def auth_client(client, user):
     r = await login(client, user.email)
     assert r.status_code == 204, r.text
     return client
+
+
+def run_jobs(app) -> int:
+    """Runs every queued job, here, through RQ (no fork). Returns how many ran."""
+    conn: redis.Redis = app.state.redis
+    queue = Queue(FAST, connection=conn)
+    pending = queue.count
+    SimpleWorker([queue], connection=conn).work(burst=True)
+    return pending

@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     max_audio_mb: int = 200
     max_art_mb: int = 20
 
+    # Validation and jobs.
+    max_audio_minutes: float = 20  # longer recordings are refused by the validation job
+    max_art_megapixels: float = 50
+    validate_timeout: int = 60  # seconds a job may run before RQ stops it
+    sync_timeout: int = 300
+    # How long RQ keeps a finished job in Redis; the job row in the database stays.
+    job_result_ttl: int = 60 * 60 * 24
+    sse_keepalive: float = 15  # seconds of silence before the stream rereads the job row
+
 
 @lru_cache
 def get_settings() -> Settings:
