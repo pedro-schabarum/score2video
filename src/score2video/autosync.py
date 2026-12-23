@@ -452,6 +452,7 @@ def _simplify(points: list[Match], tol: float) -> list[Match]:
 FINAL_RISE = 1.6  # a played chord raises the level at least this much; pedal and dampers do not
 FINAL_LOOKBACK = 1.5  # score seconds before the end where the search for the final chord starts
 FINAL_GAP = 0.05  # seconds between the final chord and the anchors kept before it
+FINAL_LOUD = 0.05  # a played chord sounds at least this share of the music's typical level
 
 
 def _rise(y: np.ndarray, t: float, sr: int = SR) -> float:
@@ -461,6 +462,24 @@ def _rise(y: np.ndarray, t: float, sr: int = SR) -> float:
         return 0.0
     before = float(np.sqrt(np.mean(np.square(y[a:b], dtype=np.float64)))) + 1e-9
     return float(np.sqrt(np.mean(np.square(y[b:c], dtype=np.float64)))) / before
+
+
+def _level_after(y: np.ndarray, t: float, sr: int = SR) -> float:
+    """RMS of the 0.12 s after `t`."""
+    b, c = int((t + 0.01) * sr), int((t + 0.12) * sr)
+    if c > len(y) or b < 0:
+        return 0.0
+    return float(np.sqrt(np.mean(np.square(y[b:c], dtype=np.float64))))
+
+
+def _music_level(y: np.ndarray, until: float, sr: int = SR) -> float:
+    """Typical RMS of the music (median of 0.1 s frames up to `until`)."""
+    hop = sr // 10
+    end = min(int(until * sr), len(y))
+    if end < hop:
+        return 0.0
+    frames = y[: end - end % hop].reshape(-1, hop)
+    return float(np.median(np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1))))
 
 
 def _final_chord(
@@ -490,7 +509,14 @@ def _final_chord(
     sel = (onsets.times > ref.audio_t + FINAL_GAP) & (onsets.times <= ref.audio_t + reach)
     if not sel.any():
         return path
-    played = [float(t) for t in onsets.times[sel] if _rise(y, float(t)) >= FINAL_RISE]
+    # a played chord rises, and it is heard: a click in the silence after the end rises from
+    # nothing but stays faint (Chopin op. 10 no. 10: 0.8% of the music's level, 6 s too late)
+    floor = FINAL_LOUD * _music_level(y, ref.audio_t)
+    played = [
+        float(t)
+        for t in onsets.times[sel]
+        if _rise(y, float(t)) >= FINAL_RISE and _level_after(y, float(t)) >= floor
+    ]
     if played:
         final = played[-1]
     else:  # a loud ending where the last chord does not stand out: plain tempo matching
@@ -686,7 +712,8 @@ def _dtw(cost: np.ndarray, free_start: int) -> list[tuple[int, int]]:
 
 
 COARSE = 10  # two-pass DTW: frames per block of the coarse pass (0.5 s)
-BAND = 4.0  # seconds either side of the coarse path searched by the fine pass
+BAND = 8.0  # seconds either side of the coarse path searched by the fine pass (4 s lost two
+# MAESTRO pieces: a coarse path that strays a few seconds in fast, dense passages)
 BANDED_CELLS = 60_000_000  # full matrix above this many cells (~240 MB a float32 matrix)
 
 

@@ -220,6 +220,26 @@ def test_final_chord_is_not_put_on_the_pedal_after_it(score):
     assert abs(fitted.to_audio(attacks[-1]) - times[-1]) < 0.05
 
 
+def test_final_chord_is_not_put_on_a_faint_sound_after_the_end():
+    # Chopin op. 10 no. 10 on MAESTRO: 6 s after the last chord a faint sound in the silence
+    # (0.8% of the music's level) rose from nothing and was taken for the chord
+    from score2video.autosync import Match, _final_chord
+
+    rng = np.random.default_rng(3)
+    y = np.zeros(int(20 * SR), np.float32)
+    y[: int(10 * SR)] = 0.1 * rng.standard_normal(int(10 * SR))  # the music, up to the end
+    k = np.arange(int(3 * SR)) / SR
+    chord = 0.3 * np.sin(2 * np.pi * 220 * k) * np.exp(-k * 1.5)
+    y[int(10 * SR) : int(13 * SR)] = chord  # the final chord, ringing away
+    faint = 0.001 * np.sin(2 * np.pi * 330 * k[: int(0.4 * SR)])
+    y[int(15.5 * SR) : int(15.9 * SR)] += faint  # and a faint sound in the silence after
+    score_t = np.arange(0.0, 11.0)
+    path = [Match(float(t), float(t), i) for i, t in enumerate(score_t[:-1])]
+    onsets = Onsets(np.array([*score_t[:-1], 10.0, 15.5]), np.ones(12))
+    final = _final_chord(path, score_t, onsets, y)[-1]
+    assert final.index == 10 and abs(final.audio_t - 10.0) < 1e-6
+
+
 def test_lead_in_noise_is_dropped_but_a_quiet_opening_is_kept():
     # Teo's Berceuse on MAESTRO: three bumps, then the first note
     noisy = Onsets(
