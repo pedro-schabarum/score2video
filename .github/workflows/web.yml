@@ -1,0 +1,61 @@
+name: Web
+
+on:
+  push:
+    paths: ["web/**", "src/**", "pyproject.toml", ".github/workflows/web.yml"]
+  pull_request:
+    paths: ["web/**", "src/**", "pyproject.toml", ".github/workflows/web.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: s2v
+          POSTGRES_PASSWORD: s2v
+          POSTGRES_DB: s2v_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U s2v" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    env:
+      S2V_TEST_DATABASE_URL: postgresql+psycopg://s2v:s2v@localhost:5432/s2v_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - name: Install
+        run: pip install -e . -e "./web[dev]"
+      - name: Lint
+        working-directory: web
+        run: ruff check . && ruff format --check .
+      - name: Test
+        working-directory: web
+        run: pytest -q
+      - name: Migrations on a fresh database
+        working-directory: web
+        env:
+          S2V_DATABASE_URL: postgresql+psycopg://s2v:s2v@localhost:5432/s2v
+        run: |
+          PGPASSWORD=s2v psql -h localhost -U s2v -d s2v_test -c "CREATE DATABASE s2v"
+          alembic upgrade head
+          alembic check
+
+  image:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -f web/Dockerfile -t score2video-web .
+      - name: Smoke test
+        run: |
+          docker run --rm score2video-web python -c "from app.main import create_app; create_app()"

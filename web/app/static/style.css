@@ -1,0 +1,55 @@
+:root {
+  --bg: #14121a;
+  --card: #1e1b26;
+  --line: #322d3d;
+  --text: #e9e4f0;
+  --muted: #9a93a8;
+  --accent: #d6a756;
+  --ok: #6fb58a;
+  --err: #e07a6e;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; }
+a { color: var(--accent); }
+main { max-width: 860px; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+h1 { font-weight: 600; margin: 0.5rem 0 1rem; }
+h2 { font-size: 1.05rem; margin: 0 0 0.6rem; }
+.top {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 0.8rem 1.2rem; border-bottom: 1px solid var(--line);
+}
+.brand { color: var(--text); text-decoration: none; font-weight: 700; letter-spacing: 0.02em; }
+.who { display: flex; gap: 0.8rem; align-items: center; color: var(--muted); font-size: 0.9rem; }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 1rem 1.2rem; margin-bottom: 1rem;
+}
+.narrow { max-width: 380px; margin: 3rem auto; }
+.stack { display: flex; flex-direction: column; gap: 0.8rem; }
+.stack label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.9rem; }
+.row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+.row input:not([type=file]) { flex: 1 1 10rem; }
+input {
+  background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 0.45rem 0.6rem; font: inherit;
+}
+button {
+  background: var(--accent); color: #1a1408; border: 0; border-radius: 6px;
+  padding: 0.5rem 1rem; font: inherit; font-weight: 600; cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+button.link { background: none; color: var(--accent); padding: 0; font-weight: 400; }
+.muted { color: var(--muted); }
+.error { color: var(--err); }
+.projects { list-style: none; padding: 0; }
+.badges { margin-top: 0.4rem; display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.badge {
+  font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.badge.ok { border-color: var(--ok); color: var(--ok); }
+.file { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+progress { width: 100%; margin-top: 0.6rem; accent-color: var(--accent); }
+.status { min-height: 1.2em; margin: 0.4rem 0 0; font-size: 0.9rem; }

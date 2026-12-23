@@ -1,0 +1,58 @@
+# Local stack: docker compose up --build   (from the web/ folder)
+# Then create your user:
+#   docker compose exec api python -m app.cli create-user you@example.com
+# App: http://localhost:8000   MinIO console: http://localhost:9001
+
+x-env: &env
+  S2V_DATABASE_URL: postgresql+psycopg://s2v:s2v@postgres:5432/s2v
+  S2V_REDIS_URL: redis://redis:6379/0
+  S2V_S3_ENDPOINT: http://minio:9000
+  S2V_S3_PUBLIC_ENDPOINT: http://localhost:9000
+  S2V_S3_BUCKET: score2video
+  S2V_S3_ACCESS_KEY: minioadmin
+  S2V_S3_SECRET_KEY: minioadmin
+  S2V_SECRET: ${S2V_SECRET:-dev-secret-change-me}
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    command: sh -c "alembic upgrade head && uvicorn --factory app.main:create_app --host 0.0.0.0 --port 8000"
+    environment: *env
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+      minio: { condition: service_started }
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: s2v
+      POSTGRES_PASSWORD: s2v
+      POSTGRES_DB: s2v
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U s2v"]
+      interval: 2s
+      retries: 30
+
+  # The job queue (RQ) starts using it in W2.
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+
+volumes:
+  pgdata:
+  miniodata:

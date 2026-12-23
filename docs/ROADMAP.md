@@ -66,6 +66,8 @@
 
 - ~~Core ready for workers~~ done: `score2video.api` (functions instead of the CLI, progress
   callback, cancelling, report as JSON, note times, render options from JSON, stable ids).
+- ~~App skeleton~~ done (`web/`, W1): FastAPI, PostgreSQL + Alembic, login with closed sign-up,
+  projects, uploads straight to S3/MinIO with pre-signed forms, docker-compose, its own CI.
 
 Goal: rendering a video takes tens of seconds to minutes, so it should not run inside an HTTP request.
 The point of this phase is the backend plumbing around the existing core, not new music features.

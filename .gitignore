@@ -13,3 +13,6 @@ examples/*.mp3
 
 # local test material (scores, recordings, renders)
 testes/
+
+# web app local settings
+web/.env

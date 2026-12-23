@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{{ project.title }} · score2video{% endblock %}
+{% block content %}
+<p><a href="/projects">← Projetos</a></p>
+<h1>{{ project.title }}</h1>
+{% if project.subtitle or project.author %}
+<p class="muted">{{ project.subtitle }}{% if project.subtitle and project.author %} · {% endif %}{{ project.author }}</p>
+{% endif %}
+
+<section class="steps">
+  {% for kind, label, hint in kinds %}
+  {% set asset = current.get(kind) %}
+  <div class="card upload" data-project="{{ project.id }}" data-kind="{{ kind.value }}">
+    <h2>{{ label }}</h2>
+    {% if asset %}
+      <p class="file">
+        <span class="badge ok">enviado</span>
+        <a href="#" class="download" data-asset="{{ asset.id }}">{{ asset.filename }}</a>
+        <span class="muted">{{ "%.1f"|format(asset.size / 1048576) }} MB</span>
+      </p>
+    {% else %}
+      <p class="muted">{{ hint }}</p>
+    {% endif %}
+    <form class="row">
+      <input type="file" name="file" required>
+      <button type="submit">{{ "Trocar" if asset else "Enviar" }}</button>
+    </form>
+    <progress max="1" value="0" hidden></progress>
+    <p class="status muted" aria-live="polite"></p>
+  </div>
+  {% endfor %}
+</section>
+<p class="muted">Próximos passos (sync, conferir, render) chegam nas próximas etapas.</p>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='upload.js') }}"></script>{% endblock %}

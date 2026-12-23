@@ -1,0 +1,104 @@
+"""S3-compatible storage (MinIO in dev). Big files never pass through the API: the
+browser posts them straight to the storage with a pre-signed form."""
+
+import logging
+from dataclasses import dataclass
+
+import boto3
+from botocore.client import Config
+from botocore.exceptions import ClientError
+from starlette.concurrency import run_in_threadpool
+
+from app.config import Settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class PresignedPost:
+    url: str
+    fields: dict[str, str]
+
+
+@dataclass
+class ObjectInfo:
+    size: int
+    etag: str
+    content_type: str
+
+
+class Storage:
+    def __init__(self, settings: Settings):
+        self.bucket = settings.s3_bucket
+        self.upload_ttl = settings.upload_url_ttl
+        self.download_ttl = settings.download_url_ttl
+        common = {
+            "aws_access_key_id": settings.s3_access_key,
+            "aws_secret_access_key": settings.s3_secret_key,
+            "region_name": settings.s3_region,
+            "config": Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        }
+        self._client = boto3.client("s3", endpoint_url=settings.s3_endpoint, **common)
+        # Pre-signed URLs are signed for the host the browser will talk to.
+        public = settings.s3_public_endpoint or settings.s3_endpoint
+        self._public = boto3.client("s3", endpoint_url=public, **common)
+
+    # Pre-signing is local computation (no network), so it stays synchronous.
+    def presign_post(self, key: str, content_type: str, max_size: int) -> PresignedPost:
+        post = self._public.generate_presigned_post(
+            Bucket=self.bucket,
+            Key=key,
+            Fields={"Content-Type": content_type},
+            Conditions=[
+                {"Content-Type": content_type},
+                ["content-length-range", 1, max_size],
+            ],
+            ExpiresIn=self.upload_ttl,
+        )
+        return PresignedPost(url=post["url"], fields=post["fields"])
+
+    def presign_get(self, key: str, filename: str) -> str:
+        return self._public.generate_presigned_url(
+            "get_object",
+            Params={
+                "Bucket": self.bucket,
+                "Key": key,
+                "ResponseContentDisposition": f'attachment; filename="{filename}"',
+            },
+            ExpiresIn=self.download_ttl,
+        )
+
+    async def head(self, key: str) -> ObjectInfo | None:
+        try:
+            r = await run_in_threadpool(self._client.head_object, Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        return ObjectInfo(
+            size=r["ContentLength"],
+            etag=r.get("ETag", "").strip('"'),
+            content_type=r.get("ContentType", ""),
+        )
+
+    async def delete(self, *keys: str) -> None:
+        if not keys:
+            return
+        objects = [{"Key": k} for k in keys]
+        await run_in_threadpool(
+            self._client.delete_objects, Bucket=self.bucket, Delete={"Objects": objects}
+        )
+
+    async def ping(self) -> bool:
+        try:
+            await run_in_threadpool(self._client.head_bucket, Bucket=self.bucket)
+        except Exception:  # noqa: BLE001  (any failure means "not reachable")
+            return False
+        return True
+
+    def ensure_bucket(self) -> None:
+        try:
+            self._client.head_bucket(Bucket=self.bucket)
+        except ClientError:
+            self._client.create_bucket(Bucket=self.bucket)
+            log.info("bucket %s created", self.bucket)
