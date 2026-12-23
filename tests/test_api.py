@@ -189,3 +189,24 @@ def test_cancelled_render_leaves_no_file(tmp_path, jobs):
 def test_preview_writes_one_frame(tmp_path):
     out = api.preview(EXAMPLE, tmp_path / "p.png", 1.0, options=api.RenderOptions(size=(320, 180)))
     assert out.exists()
+
+
+def test_pins_come_back_as_they_are(score, synced):
+    result, _ = synced
+    # move one anchor by 0.3 s and pin it: the sync keeps it and nothing crosses it
+    a = result.anchors[len(result.anchors) // 2]
+    pin = api.Anchor(a.time + 0.3, a.measure, a.note, pinned=True)
+    attacks = np.array([t for ts in _attack_times(score) for t in ts])
+    times = 0.5 + 1.1 * attacks
+    again = api.sync(score, _tones(times, times[-1] + 2), pins=[pin])
+    kept = [b for b in again.anchors if b.pinned]
+    assert [(b.measure, b.note) for b in kept] == [(pin.measure, pin.note)]
+    assert kept[0].time == pytest.approx(pin.time, abs=0.001)  # to the millisecond
+    t = [b.time for b in again.anchors]
+    assert t == sorted(t) and len(set(t)) == len(t)
+    api.validate_anchors(score, again.anchors)
+    assert api.anchors_to_json([pin])[0]["pin"] is True
+    back = api.anchors_from_json(api.anchors_to_json([pin]))
+    assert back == [api.Anchor(round(pin.time, 3), pin.measure, pin.note, pinned=True)]
+    with pytest.raises(ValueError):
+        api.sync(score, _tones(times, 5), pins=[api.Anchor(1.0, 99, 1, pinned=True)])

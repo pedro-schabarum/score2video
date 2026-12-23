@@ -49,12 +49,16 @@ class Anchor:
     time: float
     measure: int | None = None  # 1-based, playback order; None means the end of the piece
     note: int = 1  # 1-based: which attack of the measure (1 = the downbeat)
+    # set by a person (the web editor, or `"pin": true` in the file): a sync guided by the
+    # anchors keeps it where it is and fits the rest around it
+    pinned: bool = False
 
 
 def load_anchors(path: str | Path) -> list[Anchor]:
     """Read a JSON list such as
     [{"measure": 1, "time": 0.4}, {"measure": 40, "note": 3, "time": 64.5}, {"end": 70.0}].
-    `note` counts the attacks inside the measure, so a ritardando can be pinned note by note."""
+    `note` counts the attacks inside the measure, so a ritardando can be pinned note by note.
+    `"pin": true` marks an anchor set by a person (see `Anchor.pinned`)."""
     return anchors_from_json(json.loads(Path(path).read_text()))
 
 
@@ -65,10 +69,15 @@ def anchors_from_json(items: list[dict]) -> list[Anchor]:
     anchors: list[Anchor] = []
     for item in items:
         try:
+            pin = item.get("pin", False)
+            if not isinstance(pin, bool):
+                raise TypeError
             if "measure" in item and item["measure"] is not None:
-                anchor = Anchor(float(item["time"]), int(item["measure"]), int(item.get("note", 1)))
+                anchor = Anchor(
+                    float(item["time"]), int(item["measure"]), int(item.get("note", 1)), pin
+                )
             elif "end" in item:
-                anchor = Anchor(float(item["end"]))
+                anchor = Anchor(float(item["end"]), pinned=pin)
             else:
                 raise KeyError
         except (KeyError, TypeError, ValueError):
@@ -80,12 +89,17 @@ def anchors_from_json(items: list[dict]) -> list[Anchor]:
 
 
 def anchors_to_json(anchors: list[Anchor]) -> list[dict]:
-    return [
-        {"measure": a.measure, "note": a.note, "time": round(a.time, 3)}
-        if a.measure is not None
-        else {"end": round(a.time, 3)}
-        for a in anchors
-    ]
+    out = []
+    for a in anchors:
+        item = (
+            {"measure": a.measure, "note": a.note, "time": round(a.time, 3)}
+            if a.measure is not None
+            else {"end": round(a.time, 3)}
+        )
+        if a.pinned:
+            item["pin"] = True
+        out.append(item)
+    return out
 
 
 def validate_anchors(score: Score, anchors: list[Anchor]) -> None:

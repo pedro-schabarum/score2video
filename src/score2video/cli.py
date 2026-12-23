@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__, api
@@ -53,7 +54,16 @@ def _sync(args: argparse.Namespace) -> int:
     warning = api.timemap_warning(score)
     if warning:
         _say(f"warning: {warning}")
-    result = api.sync(score, args.audio, tolerance=args.tolerance)
+    pins = None
+    if args.pins:
+        try:
+            given = load_anchors(args.pins)
+            pins = [a for a in given if a.pinned] or [replace(a, pinned=True) for a in given]
+            api.validate_anchors(score, pins)
+        except ValueError as e:
+            _say(f"error: {args.pins}: {e}")
+            return 2
+    result = api.sync(score, args.audio, tolerance=args.tolerance, pins=pins)
     out = Path(args.output or Path(args.score).with_suffix(".anchors.json"))
     out.write_text(json.dumps(api.anchors_to_json(result.anchors), indent=2) + "\n")
     print(
@@ -210,6 +220,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="sync report page (default: <score>.sync.html); open it in a browser",
     )
     sync_cmd.add_argument("--no-report", action="store_true", help="do not write the report")
+    sync_cmd.add_argument(
+        "--pins",
+        metavar="ANCHORS",
+        help='anchors to keep as they are, fitting the rest around them: those marked "pin": '
+        "true in the file, or all of them when none is (fix the passages the report flags)",
+    )
     sync_cmd.set_defaults(run=_sync)
 
     red = sub.add_parser(

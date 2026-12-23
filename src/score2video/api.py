@@ -116,10 +116,17 @@ def sync(
     *,
     tolerance: float = 0.03,
     progress: Progress | None = None,
+    pins: list[Anchor] | None = None,
 ) -> SyncResult:
     """Anchors that make the score follow the recording (the `sync` command).
-    `report_data(score, result)` gives what the report page shows."""
-    return suggest_anchors(_score(score), audio, tolerance=tolerance, progress=progress)
+    `report_data(score, result)` gives what the report page shows.
+
+    `pins`: anchors a person set where the sync went wrong (`Anchor.pinned`, `"pin": true` in
+    JSON). They come back as they are, and the rest is fitted between them."""
+    s = _score(score)
+    if pins:
+        validate_anchors(s, pins)
+    return suggest_anchors(s, audio, tolerance=tolerance, progress=progress, pins=pins)
 
 
 def note_times(

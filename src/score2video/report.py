@@ -200,6 +200,7 @@ def report_data(score: Score, result: SyncResult) -> dict:
                 "note": a.note if a.measure is not None else None,
                 "time": float(a.time),
                 "score_time": float(s),
+                "pinned": bool(a.pinned),
             }
             for a, (s, _) in zip(result.anchors, data["anchors"])
         ],

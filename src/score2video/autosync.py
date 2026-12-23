@@ -28,6 +28,7 @@ import wave
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -561,6 +562,120 @@ def _increasing(points: list[Match]) -> list[Match]:
     return out
 
 
+# ------------------------------------------------------------------ pins (guided re-sync)
+
+PIN_GAP = 0.01  # seconds an automatic anchor keeps from a pin, so neither moves when rounded
+
+
+@dataclass(frozen=True)
+class _Pins:
+    """Anchors a person set, on the list of score attacks: they are kept as they are and the
+    rest of the sync is fitted between them."""
+
+    index: dict[int, float]  # attack index -> audio time
+    end: float | None  # audio time of the end of the piece, when pinned
+    score_t: np.ndarray  # score time of every pin (the end: the score's duration), increasing
+    audio_t: np.ndarray
+
+
+def _pins(pins: list[Anchor], labelled: list[tuple[float, int, int]], end_t: float) -> _Pins:
+    where = {(m, k): i for i, (_, m, k) in enumerate(labelled)}
+    index: dict[int, float] = {}
+    end = None
+    pairs = []
+    for a in pins:
+        if a.measure is None:
+            end = a.time
+            pairs.append((end_t, a.time))
+            continue
+        i = where.get((a.measure, a.note))
+        if i is None:
+            raise ValueError(f"pinned anchor m. {a.measure} note {a.note} is not an attack")
+        index[i] = a.time
+        pairs.append((labelled[i][0], a.time))
+    pairs.sort()
+    s = np.array([p[0] for p in pairs])
+    t = np.array([p[1] for p in pairs])
+    if np.any(np.diff(s) <= 0) or np.any(np.diff(t) <= 0):
+        raise ValueError("pinned anchors must go forward in both score and audio time")
+    return _Pins(index, end, s, t)
+
+
+PIN_REACH = 3.0  # score seconds over which a pin's correction of the chroma guide fades out
+
+
+def _pinned_guide(
+    score_t: np.ndarray, base: np.ndarray | None, pins: _Pins, rate: float
+) -> np.ndarray:
+    """A rough audio time for every attack that goes through the pins exactly.
+
+    With a chroma path (`base`), each pin corrects it around itself, fading out over
+    `PIN_REACH` score seconds either side; between two pins closer than that, the two
+    corrections blend. Spreading a correction all the way to the next pin did harm: pins go
+    where chroma is wrong, and their corrections moved passages where it was right (Chopin
+    op. 10/12, MAESTRO: more attacks over 0.5 s off with pins than without).
+
+    Without a chroma path, the line through the pins (`rate` audio seconds per score second
+    past them, when there is a single pin)."""
+    ps, pa = pins.score_t, pins.audio_t
+    if base is not None:
+        r = pa - np.interp(ps, score_t, base)
+        k = np.searchsorted(ps, score_t, side="right")  # first pin after each attack
+        left, right = np.clip(k - 1, 0, len(ps) - 1), np.clip(k, 0, len(ps) - 1)
+        wl = np.where(k > 0, np.clip(1 - (score_t - ps[left]) / PIN_REACH, 0, 1), 0.0)
+        wr = np.where(k < len(ps), np.clip(1 - (ps[right] - score_t) / PIN_REACH, 0, 1), 0.0)
+        total = wl + wr
+        corr = (wl * r[left] + wr * r[right]) / np.maximum(total, 1.0)
+        # between two close pins, the plain line between their corrections (exact at both)
+        close = (k > 0) & (k < len(ps)) & (total >= 1.0)
+        span = np.maximum(ps[right] - ps[left], 1e-9)
+        lin = r[left] + (score_t - ps[left]) * (r[right] - r[left]) / span
+        corr = np.where(close, lin, corr)
+        return base + corr
+    if len(ps) == 1:
+        return pa[0] + (score_t - ps[0]) * rate
+    out = np.interp(score_t, ps, pa)
+    lo, hi = score_t < ps[0], score_t > ps[-1]
+    out[lo] = pa[0] + (score_t[lo] - ps[0]) * (pa[1] - pa[0]) / (ps[1] - ps[0])
+    out[hi] = pa[-1] + (score_t[hi] - ps[-1]) * (pa[-1] - pa[-2]) / (ps[-1] - ps[-2])
+    return out
+
+
+def _apply_pins(path: list[Match], score_t: np.ndarray, pins: _Pins) -> list[Match]:
+    """The path with every pinned attack at its pinned time, and without the matches that
+    would not fall between their pins (they lost to the person)."""
+    pinned = [Match(float(score_t[i]), t, i) for i, t in pins.index.items()]
+    rest = [p for p in path if p.index not in pins.index]
+    merged = sorted(pinned + rest, key=lambda p: p.score_t)
+    ps, pa = pins.score_t, pins.audio_t
+    out: list[Match] = []
+    for p in merged:
+        if p.index in pins.index:
+            out.append(p)
+            continue
+        k = int(np.searchsorted(ps, p.score_t))  # first pin after it
+        lo = pa[k - 1] + PIN_GAP if k > 0 else -np.inf
+        hi = pa[k] - PIN_GAP if k < len(ps) else np.inf
+        if out:
+            lo = max(lo, out[-1].audio_t + MIN_GAP)
+        if lo < p.audio_t < hi:
+            out.append(p)
+    return out
+
+
+def _simplify_pinned(points: list[Match], pinned: set[int], tol: float) -> list[Match]:
+    """`_simplify` between pins: every pin stays an anchor."""
+    cuts = [k for k, p in enumerate(points) if p.index in pinned]
+    if not cuts:
+        return _simplify(points, tol)
+    bounds = sorted({0, *cuts, len(points) - 1})
+    out: list[Match] = []
+    for a, b in pairwise(bounds):
+        part = _simplify(points[a : b + 1], tol)
+        out += part if not out else part[1:]
+    return out
+
+
 # ------------------------------------------------------------------ chroma fallback
 
 CHROMA_HOP = 0.05  # seconds per DTW frame
@@ -993,10 +1108,16 @@ def suggest_anchors(
     rates: tuple[float, ...] | None = None,
     audio_duration: float | None = None,
     progress: Callable[[str, float], None] | None = None,
+    pins: list[Anchor] | None = None,
 ) -> SyncResult:
     """Anchors that make the score follow the recording; see the module docstring.
 
-    `progress(stage, fraction)` is called as the work goes on (fraction from 0 to 1)."""
+    `progress(stage, fraction)` is called as the work goes on (fraction from 0 to 1).
+
+    `pins`: anchors a person set (in the web editor, or by hand) where the sync went wrong. They
+    come back unchanged, marked `pinned`, and the rest is fitted around them: the chroma guide is
+    bent to go through them, the attacks are matched along that guide, and no automatic anchor
+    lands across a pin. A few pins in the stretches the report flags fix the passages between."""
     step = progress or (lambda stage, fraction: None)
     step("decode", 0.0)
     y = decode_mono(audio) if not isinstance(audio, np.ndarray) else audio
@@ -1010,6 +1131,7 @@ def suggest_anchors(
         labelled += [(t, m, k) for k, t in enumerate(times, start=1)]
     labelled.sort()
     score_t = np.array([t for t, _, _ in labelled])
+    pinned = _pins(pins, labelled, score.duration) if pins else None
 
     if rates is None:
         ratio = duration / max(score.duration, 1e-9)
@@ -1025,20 +1147,31 @@ def suggest_anchors(
             if restored is not onsets:  # refine the guide on the onsets given back
                 onsets = restored
                 guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
+    reliable = guide is not None and similarity >= GUIDE_MIN_SIMILARITY
+    if pinned is not None:
+        # the person knows better than chroma where those notes are: bend the guide to them
+        rate = duration / max(score.duration, 1e-9)
+        guide = _pinned_guide(score_t, guide if reliable else None, pinned, rate)
+        reliable = True
     # the last attack is left to `_final_chord`: matched with the rest, a long final
     # ritardando makes it cheaper to slip the whole piece by one attack than to wait for it
     body = score_t[:-1] if len(score_t) >= 3 else score_t
     step("match", 0.55)
-    path = match(body, onsets, rates=rates)
-    reliable = guide is not None and similarity >= GUIDE_MIN_SIMILARITY
-    if reliable and not _trusted(path, guide[: len(body)], len(body)):
-        # the tempo alone got lost (rubato): follow the guide instead
+    if pinned is not None:
+        # the guide's usual tolerance even near the pins: making it exact there (0.03 s) was
+        # worse on Chopin op. 10/12 (near 5 pins: median 104 -> 123 ms)
         path = match(body, onsets, rates=rates, guide=guide[: len(body)])
+    else:
+        path = match(body, onsets, rates=rates)
+        if reliable and not _trusted(path, guide[: len(body)], len(body)):
+            # the tempo alone got lost (rubato): follow the guide instead
+            path = match(body, onsets, rates=rates, guide=guide[: len(body)])
     method = "onsets"
     if len(path) < MIN_COVER * len(score_t) and guide is not None:
         method = "chroma"
         path = [Match(float(s), float(a), k) for k, (s, a) in enumerate(zip(score_t, guide))]
-        if len(onsets.times) and path[0].audio_t < onsets.times[0] - FINAL_GAP:
+        first_pinned = pinned is not None and 0 in pinned.index
+        if not first_pinned and len(onsets.times) and path[0].audio_t < onsets.times[0] - FINAL_GAP:
             # the chroma path can start in the noise before the music: start on the first note
             first = float(onsets.times[0])
             path = [Match(path[0].score_t, first, 0)] + [p for p in path[1:] if p.audio_t > first]
@@ -1049,12 +1182,30 @@ def suggest_anchors(
     if len(path) < 2:
         raise ValueError("could not match the audio to the score (too few onsets found)")
     step("finish", 0.9)
-    path = _final_chord(path, score_t, onsets, y)
+    if pinned is None or len(score_t) - 1 not in pinned.index:
+        path = _final_chord(path, score_t, onsets, y)
+    if pinned is not None:
+        path = _apply_pins(path, score_t, pinned)
+        if pinned.end is not None:
+            path = [p for p in path if p.audio_t < pinned.end - PIN_GAP or p.index in pinned.index]
     if method == "onsets":
         matched = len(path)
 
-    kept = _increasing(_simplify(path, tolerance))
-    anchors = [Anchor(p.audio_t, labelled[p.index][1], labelled[p.index][2]) for p in kept]
+    if pinned is None:
+        kept = _increasing(_simplify(path, tolerance))
+    else:
+        kept = _simplify_pinned(path, set(pinned.index), tolerance)
+    anchors = [
+        Anchor(
+            p.audio_t,
+            labelled[p.index][1],
+            labelled[p.index][2],
+            pinned=pinned is not None and p.index in pinned.index,
+        )
+        for p in kept
+    ]
+    if pinned is not None and pinned.end is not None:
+        anchors.append(Anchor(pinned.end, pinned=True))
     s = np.array([p.score_t for p in path])
     a = np.array([p.audio_t for p in path])
     drift = np.abs((a - a[0]) - (s - s[0]))
