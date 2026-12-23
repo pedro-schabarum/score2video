@@ -754,7 +754,6 @@ class SyncResult:
     matched: int
     total: int  # score attacks
     onsets: int
-    median_offset: float  # audio minus written time, at the start of the piece (seconds)
     max_drift: float  # largest gap between the audio and the written tempo (seconds)
     rate_spread: tuple[float, float]  # slowest and fastest local tempo ratio
     method: str = "onsets"  # "onsets", or "chroma" when too few attacks could be heard
@@ -828,13 +827,11 @@ def suggest_anchors(
     a = np.array([p.audio_t for p in path])
     drift = np.abs((a - a[0]) - (s - s[0]))
     local = np.diff(a) / np.maximum(np.diff(s), 1e-9)
-    early = path[: max(len(path) // 5, 2)]
     return SyncResult(
         anchors=anchors,
         matched=matched,
         total=len(labelled),
         onsets=len(onsets.times),
-        median_offset=float(np.median([p.audio_t - p.score_t for p in early])),
         max_drift=float(drift.max()),
         rate_spread=(float(np.percentile(local, 5)), float(np.percentile(local, 95))),
         method=method,

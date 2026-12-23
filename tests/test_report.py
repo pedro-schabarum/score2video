@@ -34,7 +34,6 @@ def test_a_run_of_notes_not_heard_is_a_stretch_to_check(score):
         matched=len(path),
         total=len(labelled),
         onsets=len(path),
-        median_offset=0.5,
         max_drift=0.0,
         rate_spread=(1.1, 1.1),
         attacks=labelled,
