@@ -207,12 +207,19 @@ from score2video import api
 
 result = api.sync("piece.musicxml", "piece.mp3", progress=print)  # progress(stage, fraction)
 score = api.load_score("piece.musicxml")
-data = api.report_data(score, result)        # the sync report as JSON-ready data
+data = api.report_data(score, result)  # the sync report as JSON-ready data
 times = api.note_times(score, result.anchors)  # element id -> audio second, for a player page
 
 options = api.RenderOptions.from_dict({"style": "cinematic", "title": "Piece"})  # = render flags
-api.render("piece.musicxml", "piece.mp4", audio="piece.mp3", anchors=result.anchors,
-           options=options, progress=print, cancel=lambda: False)
+api.render(
+    "piece.musicxml",
+    "piece.mp4",
+    audio="piece.mp3",
+    anchors=result.anchors,
+    options=options,
+    progress=print,
+    cancel=lambda: False,
+)
 ```
 
 - `RenderOptions` has one field per `render` flag (a test keeps them in step); `from_dict` and

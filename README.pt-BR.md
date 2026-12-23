@@ -148,12 +148,19 @@ from score2video import api
 
 result = api.sync("obra.musicxml", "obra.mp3", progress=print)  # progress(etapa, fração)
 score = api.load_score("obra.musicxml")
-dados = api.report_data(score, result)         # o relatório do sync como dados JSON
+dados = api.report_data(score, result)  # o relatório do sync como dados JSON
 tempos = api.note_times(score, result.anchors)  # id do elemento -> segundo do áudio
 
 opcoes = api.RenderOptions.from_dict({"style": "cinematic", "title": "Obra"})  # = flags do render
-api.render("obra.musicxml", "obra.mp4", audio="obra.mp3", anchors=result.anchors,
-           options=opcoes, progress=print, cancel=lambda: False)
+api.render(
+    "obra.musicxml",
+    "obra.mp4",
+    audio="obra.mp3",
+    anchors=result.anchors,
+    options=opcoes,
+    progress=print,
+    cancel=lambda: False,
+)
 ```
 
 - `RenderOptions` tem um campo por flag do `render` (um teste mantém os dois iguais); `from_dict` e
