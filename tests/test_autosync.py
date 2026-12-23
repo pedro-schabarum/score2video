@@ -336,3 +336,28 @@ def test_two_pass_dtw_finds_the_same_path_as_the_full_one():
         [_row_cost(us, ua, silent_s, silent_a, None, None, i, 0, n_a) for i in range(n_s)]
     )
     assert _dtw_two_pass(us, ua, silent_s, silent_a, None, None, 100) == _dtw(full, 100)
+
+
+def test_chroma_times_move_to_where_the_notes_own_pitches_rise():
+    from score2video.autosync import Match, _refine_by_pitch
+    from score2video.score import Score
+
+    # a held drone (like strings under the harp) and soft notes over it; the chroma times
+    # come 0.12 s late, as under notes still sounding, and no onset was detected
+    pitches = [60, 64, 67, 72, 67, 64, 60, 64, 67, 72, 67, 64]
+    starts = [0.5 * k for k in range(len(pitches))]
+    true = [1.0 + t for t in starts]
+    y = np.zeros(int(9 * SR), np.float32)
+    k = np.arange(int(9 * SR)) / SR
+    y += 0.05 * np.sin(2 * np.pi * 110 * k)  # the drone
+    for t, p in zip(true, pitches):
+        a = int(t * SR)
+        n = int(0.45 * SR)
+        kk = np.arange(n) / SR
+        y[a : a + n] += 0.1 * np.sin(2 * np.pi * 440 * 2 ** ((p - 69) / 12) * kk) * np.exp(-kk * 3)
+    score = Score.__new__(Score)
+    score.notes = [(st, 0.45, p) for st, p in zip(starts, pitches)]
+    path = [Match(st, t + 0.12, i) for i, (st, t) in enumerate(zip(starts, true))]
+    out = _refine_by_pitch(path, score, y, Onsets(np.zeros(0), np.zeros(0)))
+    err = np.array([p.audio_t for p in out]) - np.array(true)
+    assert np.median(np.abs(err)) < 0.03  # from 0.12 s late to within 30 ms

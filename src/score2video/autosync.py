@@ -914,10 +914,13 @@ class SyncResult:
     duration: float = 0.0  # seconds of audio
 
 
-PITCH_REFINE = False  # chroma method: move unheard attacks to where their own pitches rise
+PITCH_REFINE = True  # chroma method: move unheard attacks to where their own pitches rise
 PITCH_WINDOW = 0.3  # seconds either side of the chroma's time searched for that rise
 PITCH_FFT, PITCH_HOP = 4096, 128
-PITCH_SMOOTH = 3  # corrections are the median over this many attacks either side
+PITCH_SMOOTH = 4  # corrections are the median over this many attacks either side. Chroma
+# forced on eval/, no refinement -> 0 neighbours -> 4: Bach10 median 87.5 -> 45.1 -> 59.2 ms,
+# < 100 ms 54 -> 74 -> 65%; MAESTRO median of medians 45.9 -> 38.3 -> 40.2 ms, < 100 ms 71.9 ->
+# 69.9 -> 74.3%. Four is better than none everywhere; alone, one attack's rise is noisy.
 
 
 def _rise_time(y: np.ndarray, t: float, pitches: list[int]) -> float | None:
@@ -941,7 +944,9 @@ def _rise_time(y: np.ndarray, t: float, pitches: list[int]) -> float | None:
             for h in (1, 2)
         }
     )
-    energy = np.log1p(10 * mag[:, bins].sum(axis=1))
+    # linear magnitude: its steepest rise falls on the attack; on a log scale it came ~70 ms
+    # early, as the window's edge first reached the note
+    energy = mag[:, bins].sum(axis=1)
     rise = np.diff(energy)
     k = int(np.argmax(rise))
     if rise[k] <= 0:

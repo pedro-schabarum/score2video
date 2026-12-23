@@ -55,6 +55,7 @@ PYTHONPATH=/tmp/before/src python eval/eval_maestro.py asap-dataset cache --out 
 |---|---|---|---|
 | 2026-12-22 | `9f8ce10` | (beat key, superseded) 29 scored: median of medians 16.1 ms, 76% of beats < 100 ms | median 62.8 ms, p90 394.5 ms, < 200 ms 76% |
 | 2026-12-23 | `feat/passos-claude` | note key, 32 scored (8 skipped: repeats, 1 sync failure): median of medians 17.4 ms, 18 pieces <= 25 ms, 71% of attacks < 100 ms; first attack <= 50 ms in 27, last in 23; sync 8 s a piece | median 63.1 ms, p90 394.5 ms, < 200 ms 76% |
+| 2026-12-23 | `exp/refino-altura` | pitch refinement on: median of medians 17.4 ms, 72.1% of attacks < 100 ms (9 chroma pieces change: median better in all, p90 worse in 5) | median 61.0 ms, p90 394.5 ms, < 200 ms 77% |
 
 The beat key (ASAP's beats spread evenly over each measure) misplaced the beats of a last
 measure annotated only up to the final chord, and of pickups; the note key replaced it. Two
@@ -66,6 +67,13 @@ changes measured with it, each alone:
   last attack from +6.25 s (a faint sound in the silence after the end) to -7 ms. Tried and
   dropped: checking the chord against the number of attacks left (fixed one piece, broke three)
   and skipping candidates after a stretch of near-silence (changed nothing).
+
+Pitch refinement (`PITCH_REFINE`): after a chroma alignment, each attack moves to where the
+energy of its own notes' first two harmonics rises fastest (linear magnitude, 0.3 s either side),
+and the corrections are smoothed over 4 attacks either side. With chroma forced on every piece,
+no refinement / no smoothing / smoothing 4: Bach10 median 87.5 / 45.1 / 59.2 ms; MAESTRO median
+of medians 45.9 / 38.3 / 40.2 ms, attacks < 100 ms 71.9 / 69.9 / 74.3%. Measured on a log scale
+the rise came ~70 ms early; adding a fixed lead made every set worse.
 
 The quiet-opening fix (`9f8ce10`) against the commit before it (`34830bb`): no piece changed,
 in either set; it only acts when chroma hears the music start more than 2 s before the onsets
