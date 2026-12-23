@@ -10,6 +10,8 @@ The rules come from reviewing reductions with the composer:
   rhythm) are dropped, the lower voice loses notes that double the upper one or sit less than a
   third below it, and chords lose seconds and keep at most three notes.
 * Percussion is left out; grace notes are kept on the melody.
+* An instrument written on a grand staff (harp, piano) keeps a grand staff of its own, with its
+  notes on the staff where the score has them; it is never the melody nor mixed into the piano.
 
 Not every passage has a tune over an accompaniment (`modes`):
 
@@ -131,6 +133,7 @@ class Reduction:
     measures: list[ReducedMeasure]
     melody: list[Guess]
     warnings: list[str]
+    grand: list[str] = field(default_factory=list)  # names of the parts with a grand staff
 
 
 @dataclass
@@ -292,14 +295,21 @@ def modes(
     A run of one measure takes the mode before it, so a system does not switch back and forth."""
     segments = segments if segments is not None else _segments(fs)
     fam = {p.id: family(p.name) for p in fs.parts}
-    raw: list[str] = []
+    raw: list[str | None] = []
     for i, segs in enumerate(segments):
         lines = _by_line(segs)
-        rhythm = {line: tuple(sorted({x.note.onset for x in own})) for line, own in lines.items()}
+        # attacks inside the measure (a note tied over the bar is not one)
+        rhythm = {
+            line: tuple(sorted({x.start for x in own if not x.tie_in}))
+            for line, own in lines.items()
+        }
         kinds = {(fam[line[0]], r) for line, r in rhythm.items()}
+        attacks = {t for r in rhythm.values() for t in r}
         lead = melody[i].line
         if len(lines) >= LAYER_LINES and len(kinds) >= LAYER_KINDS:
             raw.append(LAYERS)
+        elif not segs or (len(attacks) <= 1 and lead not in rhythm):
+            raw.append(None)  # silence, or chords held: they go on as the measure before
         elif len(lines) >= BLOCK_LINES and (
             lead not in rhythm
             or sum(r == rhythm[lead] for line, r in rhythm.items() if line != lead) >= BLOCK_SHARE
@@ -307,13 +317,14 @@ def modes(
             raw.append(BLOCKS)
         else:
             raw.append(MELODY)
-    # silent measures and one-measure runs follow the measure before
+    held: list[str] = []
+    for mode in raw:
+        held.append(mode or (held[-1] if held else MELODY))
+    # a run of one measure takes the mode before it
     out: list[str] = []
-    for i, mode in enumerate(raw):
-        alone = i + 1 >= len(raw) or raw[i + 1] != mode
-        if out and (not segments[i] or (mode != out[-1] and alone)):
-            mode = out[-1]
-        out.append(mode)
+    for i, mode in enumerate(held):
+        alone = (i + 1 >= len(held) or held[i + 1] != mode) and (not out or out[-1] != mode)
+        out.append(out[-1] if out and alone else mode)
     return out
 
 
@@ -413,12 +424,14 @@ def _fit_voices(
             warnings.append(f"c.{number}: {who} left out (staff already has two rhythms)")
 
 
-def _voices(st: list[list[_Seg]], keep_top: bool) -> list[list[Event]]:
+def _voices(st: list[list[_Seg]], keep_top: bool, clean: bool = True) -> list[list[Event]]:
     g: dict[tuple, list[_Seg]] = defaultdict(list)
     for segs in st:
         g[_rhythm(segs)].extend(segs)
     ordered = sorted(g.values(), key=lambda segs: -_mean_pitch(segs))
     voices = [_events(segs) for segs in ordered]
+    if not clean:  # an instrument's own staves: as written
+        return voices
     for ev in (e for v in voices for e in v):
         _clean_chord(ev, keep_top=keep_top)
     if len(voices) == 2:
@@ -426,8 +439,28 @@ def _voices(st: list[list[_Seg]], keep_top: bool) -> list[list[Event]]:
     return voices
 
 
+def _grand_staves(
+    segs: list[_Seg], number: str, names: dict[Line, str], warnings: list[str]
+) -> list[list[list[Event]]]:
+    """The two staves of a harp or piano. Each voice stays whole on the staff where most of it
+    is written; notes the score writes on the other staff cross over there (`Note.staff`), as an
+    arpeggio running from the left hand into the right one."""
+    staves: list[list[list[_Seg]]] = [[], []]
+    for own in _by_line(segs).values():
+        low = sum(x.dur for x in own if x.note.staff >= 2)
+        staves[1 if 2 * low > sum(x.dur for x in own) else 0].append(own)
+    _fit_two_voices(staves, number, names, warnings)
+    return [_voices(st, keep_top=(k == 0), clean=False) for k, st in enumerate(staves)]
+
+
 def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
     melody = melody if melody is not None else guess_melody(fs)
+    sounding = {n.part for n in fs.notes}
+    grand = [p.id for p in fs.parts if p.staves >= 2 and not p.percussion and p.id in sounding]
+    # a harp or piano keeps its own grand staff, so it is never the melody
+    melody = [
+        Guess(g.measure, NONE, g.margin, g.runner_up) if g.line[0] in grand else g for g in melody
+    ]
     names = {}
     for p in fs.parts:
         voices = {n.voice for n in fs.notes if n.part == p.id}
@@ -435,6 +468,8 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
         for v in voices:
             names[(p.id, v)] = abbreviation(p.name) + ("" if v == first else " div.")
     segments = _segments(fs)
+    grand_segs = [[x for x in segs if x.line[0] in grand] for segs in segments]
+    segments = [[x for x in segs if x.line[0] not in grand] for segs in segments]
     graces: dict[tuple[Line, Fraction], list[Note]] = defaultdict(list)
     for n in fs.notes:
         if n.grace:
@@ -496,7 +531,11 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
                 _fit_voices(staves, m.number, names, warnings)
             keep = (True, False, True, False) if mode == BLOCKS else (True, True, False, False)
             out = [_voices(st, keep[k]) for k, st in enumerate(staves)]
-            measures.append(ReducedMeasure([], None, clef, out, mode, CLEFS[mode]))
+            for g in grand:
+                gs = [x for x in grand_segs[i] if x.line[0] == g]
+                out += _grand_staves(gs, m.number, names, warnings)
+            clefs = CLEFS[mode] + ("G", "F") * len(grand)
+            measures.append(ReducedMeasure([], None, clef, out, mode, clefs))
             prev_line = NONE
             continue
         lead = melody[i].line
@@ -516,7 +555,11 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
         _fit_two_voices(staves, m.number, names, warnings)
 
         out_staves = [_voices(st, keep_top=(k == 0)) for k, st in enumerate(staves)] + [[], []]
-        measures.append(ReducedMeasure(mel_events, label, clef, out_staves))
+        for g in grand:
+            gs = [x for x in grand_segs[i] if x.line[0] == g]
+            out_staves += _grand_staves(gs, m.number, names, warnings)
+        clefs = CLEFS[MELODY] + ("G", "F") * len(grand)
+        measures.append(ReducedMeasure(mel_events, label, clef, out_staves, MELODY, clefs))
 
     # an empty melody staff takes the clef of the tune that comes next, so no clef change sits
     # inside a hidden stretch (Verovio would show the staff for it)
@@ -527,7 +570,7 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
         else:
             rm.melody_clef = nxt
     _fix_ties(measures)
-    return Reduction(fs, measures, melody, warnings)
+    return Reduction(fs, measures, melody, warnings, [abbreviation(fs.part(g).name) for g in grand])
 
 
 def _melody_clefs(fs: FullScore, melody: list[Guess], mel_segs: list[list[_Seg]]) -> list[str]:
@@ -549,7 +592,7 @@ def _melody_clefs(fs: FullScore, melody: list[Guess], mel_segs: list[list[_Seg]]
 def _streams(measures: list[ReducedMeasure]):
     """Each voice as one list of (measure index, event), across the whole piece."""
     yield [(i, ev) for i, m in enumerate(measures) for ev in m.melody]
-    for k in range(4):
+    for k in range(len(measures[0].staves) if measures else 0):
         for v in (0, 1):
             yield [
                 (i, ev)

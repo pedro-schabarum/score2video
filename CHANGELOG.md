@@ -9,6 +9,13 @@
   figure are left out (the bass stays) and a layer keeps its staff while it stays near it. Each
   mode starts a new system, and an empty melody staff takes the clef of the next tune, so it
   hides. `--pdf` keeps those breaks and hides empty staves (`condense: auto`).
+- `reduce`: a harp or piano (any part on a grand staff) keeps a grand staff of its own, labelled,
+  with its notes as written: never the melody, never mixed into the reduction, and a voice that
+  runs from one hand into the other crosses staves instead of being cut in two. Held chords no
+  longer make a block (a block is a group moving together); notes tied over the bar are not
+  attacks.
+- `reduce`: tuplets are written as tuplets (`time-modification` and brackets) instead of plain
+  notes; MusicXML divisions go from 24 to 1680 per quarter, for quintuplets and septuplets.
 - `score2video reduce` (experimental): reduces a full orchestral score to a melody staff, labelled
   with the instrument that has the tune, over a two-staff piano part, and can engrave it to a PDF
   for review (`--pdf`, every measure numbered).

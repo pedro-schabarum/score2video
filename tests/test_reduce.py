@@ -5,7 +5,7 @@ from itertools import pairwise
 from score2video.melody import Guess
 from score2video.orchestra import FullScore, Measure, Note, Part
 from score2video.reduce import Event, _clean_chord, reduce_score
-from score2video.reduce_xml import write_musicxml
+from score2video.reduce_xml import DIVISIONS, write_musicxml
 
 _NAMES = [("C", 0), ("D", -1), ("D", 0), ("E", -1), ("E", 0), ("F", 0)]
 _NAMES += [("G", -1), ("G", 0), ("A", -1), ("A", 0), ("B", -1), ("B", 0)]
@@ -96,7 +96,7 @@ def test_musicxml_measures_add_up(tmp_path):
                 if n.find("chord") is None and n.find("grace") is None:
                     v = n.findtext("voice")
                     per_voice[v] = per_voice.get(v, 0) + int(n.findtext("duration"))
-            assert set(per_voice.values()) == {4 * 24}, (part.get("id"), meas.get("number"))
+            assert set(per_voice.values()) == {4 * DIVISIONS}, (part.get("id"), meas.get("number"))
     ties = root.findall(".//tied")
     assert {t.get("type") for t in ties} == {"start", "stop"}
 
@@ -270,3 +270,55 @@ def test_each_mode_starts_a_new_system(tmp_path):
         m.get("number") for m in root.find("part").findall("measure") if m.find("print") is not None
     ]
     assert breaks == ["3"]
+
+
+def test_a_harp_keeps_a_grand_staff_of_its_own(tmp_path):
+    parts = [*PARTS[:2], Part("P9", "Harp", False, staves=2)]
+    notes = [_n("P1", 0, b, 1, 79 - b) for b in range(4)]  # violin 1: the tune
+    notes += [_n("P2", 0, 0, 4, 67)]
+    # one harp voice running up from the left hand into the right one
+    for k, pitch in enumerate((43, 47, 50, 55, 59, 62, 67, 71)):
+        n = _n("P9", 0, F(k, 2), F(1, 2), pitch)
+        n.staff = 1 if pitch >= 60 else 2
+        notes.append(n)
+    ms = [Measure("1", F(0), F(4), (4, 4), key=-3)]
+    fs = FullScore(parts, ms, notes)
+    harp_melody = [Guess(0, ("P9", "1"), 1.0, ("", ""))]  # even if guessed as the melody
+    red = reduce_score(fs, harp_melody)
+    rm = red.measures[0]
+    assert red.grand == ["Hp."] and not rm.melody
+    reduction = {n.part for st in rm.staves[:4] for v in st for ev in v for n in ev.notes}
+    harp = [n for st in rm.staves[4:] for v in st for ev in v for n in ev.notes]
+    assert "P9" not in reduction and len(harp) == 8
+    out = tmp_path / "r.musicxml"
+    write_musicxml(red, out)
+    root = ET.parse(out).getroot()
+    hp = root.findall("part")[-1]
+    staffs = [int(n.findtext("staff")) for n in hp.iter("note") if n.find("pitch") is not None]
+    assert staffs == [2, 2, 2, 2, 2, 1, 1, 1]  # the score's staves, in one voice
+    assert {n.findtext("voice") for n in hp.iter("note") if n.find("pitch") is not None} == {"5"}
+
+
+def test_tuplets_are_written_as_tuplets(tmp_path):
+    notes = []
+    for k, pitch in enumerate((72, 74, 76)):  # a triplet of eighths on beat 1
+        n = _n("P1", 0, F(k, 3), F(1, 3), pitch)
+        n.tuplet = (3, 2)
+        notes.append(n)
+    notes += [_n("P1", 0, 1, 3, 77)]
+    for k in range(5):  # a quintuplet of sixteenths on beat 1, in the cello
+        n = _n("P4", 0, F(k, 5), F(1, 5), 43 + k)
+        n.tuplet = (5, 4)
+        notes.append(n)
+    notes += [_n("P4", 0, 1, 3, 48)]
+    fs = _score(notes)
+    out = tmp_path / "r.musicxml"
+    write_musicxml(reduce_score(fs, _melody(fs)), out)
+    root = ET.parse(out).getroot()
+    tm = [
+        (n.findtext("time-modification/actual-notes"), n.findtext("type"))
+        for n in root.iter("note")
+        if n.find("time-modification") is not None
+    ]
+    assert tm == [("3", "eighth")] * 3 + [("5", "16th")] * 5
+    assert [t.get("type") for t in root.iter("tuplet")] == ["start", "stop", "start", "stop"]

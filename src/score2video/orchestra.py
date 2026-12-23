@@ -29,6 +29,7 @@ class Note:
     tuplet: tuple[int, int] | None = None  # (actual, normal), e.g. (3, 2) for a triplet
     step: str = ""  # spelling of the sounding pitch, e.g. ("E", -1) for E-flat
     alter: int = 0
+    staff: int = 1  # staff of the part it is written on (2 = a harp's or piano's left hand)
 
     @property
     def end(self) -> Fraction:
@@ -52,6 +53,7 @@ class Part:
     id: str
     name: str
     percussion: bool
+    staves: int = 1  # 2 for a harp or a piano, written on a grand staff
 
 
 @dataclass
@@ -97,6 +99,7 @@ def load_full_score(path: str | Path) -> FullScore:
     parts = [Part(p.get("id"), names.get(p.get("id"), p.get("id")), False) for p in part_els]
     for part, el in zip(parts, part_els):
         part.percussion = _is_percussion(part.name, el)
+        part.staves = max([int(x.text) for x in el.iter("staves") if x.text] or [1])
 
     # Measure grid from the first part (all parts of a partwise score share it).
     measures: list[Measure] = []
@@ -171,6 +174,7 @@ def load_full_score(path: str | Path) -> FullScore:
                             open_ties[key] = prev
                         continue
                     note = Note(part.id, voice, mi, onset, dur, midi, grace, tup, step, alter)
+                    note.staff = int(item.findtext("staff") or 1)
                     # absolute onset is set after the measure starts are known
                     notes.append(note)
                     if "start" in ties and not grace:

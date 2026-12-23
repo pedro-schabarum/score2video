@@ -10,7 +10,7 @@ from pathlib import Path
 from .orchestra import Note
 from .reduce import Event, Reduction
 
-DIVISIONS = 24  # per quarter note: covers 32nds and triplets
+DIVISIONS = 1680  # per quarter note: 64ths, and triplets, quintuplets, sextuplets, septuplets
 _TYPES = [  # (quarter notes, type, dots), longest first
     (Fraction(4), "whole", 0),
     (Fraction(3), "half", 1),
@@ -132,6 +132,47 @@ def _pitch(el: ET.Element, n: Note) -> None:
     _sub(p, "octave", (n.pitch - n.alter) // 12 - 1)
 
 
+def _written(dur: Fraction, tup: tuple[int, int]) -> tuple[Fraction, str, int] | None:
+    """The written value of a note `dur` long inside a tuplet (a triplet eighth is an eighth)."""
+    w = dur * tup[0] / tup[1]
+    return next(((v, kind, dots) for v, kind, dots in _TYPES if v == w), None)
+
+
+def _tuplets(timeline: list[Event]) -> tuple[list, list[bool], list[bool]]:
+    """Tuplet of each event (None outside one), and where each bracket starts and stops.
+
+    A rest between tuplet notes that no plain value can write joins the tuplet. A bracket closes
+    when its notes fill `normal` of its shortest written value (3 triplet eighths: a quarter)."""
+    tups: list = []
+    for ev in timeline:
+        kinds = {n.tuplet for n in ev.notes}
+        tup = kinds.pop() if len(kinds) == 1 else None
+        tups.append(tup if tup and _written(ev.dur, tup) else None)
+    for k, ev in enumerate(timeline):
+        if not ev.notes and _written(ev.dur, (1, 1)) is None:
+            for j in (k - 1, k + 1):
+                if 0 <= j < len(timeline) and tups[j] and _written(ev.dur, tups[j]):
+                    tups[k] = tups[j]
+                    break
+    starts, stops = [False] * len(timeline), [False] * len(timeline)
+    open_at, acc, shortest = None, Fraction(0), None
+    for k, (ev, tup) in enumerate(zip(timeline, tups)):
+        if open_at is not None and tup != tups[open_at]:
+            stops[k - 1], open_at = True, None
+        if tup is None:
+            continue
+        if open_at is None:
+            starts[k], open_at, acc, shortest = True, k, Fraction(0), None
+        acc += ev.dur
+        value = _written(ev.dur, tup)[0]
+        shortest = value if shortest is None else min(shortest, value)
+        if acc >= tup[1] * shortest:  # 3 triplet eighths: 1 quarter = 2 eighths
+            stops[k], open_at = True, None
+    if open_at is not None:
+        stops[len(timeline) - 1] = True
+    return tups, starts, stops
+
+
 def _write_voice(
     meas: ET.Element,
     events: list[Event],
@@ -143,7 +184,10 @@ def _write_voice(
     fermatas: set[Fraction],
     hide_rests: bool,
     beat_group: Fraction = Fraction(1),
+    cross: bool = False,
 ) -> None:
+    """`cross`: an instrument's own grand staff, where each note goes on the staff the score
+    gives it (`Note.staff`), even inside a voice that lives on the other one."""
     written: list[tuple[Fraction, Fraction, str, list[ET.Element]]] = []
     pos = Fraction(0)
     timeline: list[Event] = []
@@ -158,7 +202,9 @@ def _write_voice(
     if only_rests:
         timeline = [Event(Fraction(0), bar, [])]
 
-    for ev in timeline:
+    tups, t_start, t_stop = _tuplets(timeline)
+    for t_k, ev in enumerate(timeline):
+        tup = tups[t_k]
         for g in ev.graces:
             el = _sub(meas, "note")
             _sub(el, "grace", slash="yes")
@@ -170,7 +216,12 @@ def _write_voice(
                 _sub(el, "accidental", mark)
             if staff:
                 _sub(el, "staff", staff)
-        pieces = [(bar, "whole", 0)] if only_rests else _pieces(ev.onset, ev.dur, bar)
+        if only_rests:
+            pieces = [(bar, "whole", 0)]
+        elif tup:
+            pieces = [(ev.dur, *_written(ev.dur, tup)[1:])]
+        else:
+            pieces = _pieces(ev.onset, ev.dur, bar)
         at = ev.onset
         for k, (value, kind, dots) in enumerate(pieces):
             first, last = k == 0, k == len(pieces) - 1
@@ -205,13 +256,22 @@ def _write_voice(
                     mark = acc.mark(n, tie_stop)
                     if mark:
                         _sub(el, "accidental", mark)
+                if tup:
+                    tm = _sub(el, "time-modification")
+                    _sub(tm, "actual-notes", tup[0])
+                    _sub(tm, "normal-notes", tup[1])
                 if stem and n is not None:
                     _sub(el, "stem", stem)
                 if staff:
-                    _sub(el, "staff", staff)
+                    _sub(el, "staff", n.staff if cross and n is not None else staff)
                 notations = None
-                if tie_stop or tie_start or (first and c == 0 and at in fermatas):
+                bracket = tup and c == 0 and (t_start[t_k] or t_stop[t_k])
+                if tie_stop or tie_start or bracket or (first and c == 0 and at in fermatas):
                     notations = _sub(el, "notations")
+                    if bracket and t_start[t_k]:
+                        _sub(notations, "tuplet", type="start", bracket="yes")
+                    if bracket and t_stop[t_k]:
+                        _sub(notations, "tuplet", type="stop")
                     if tie_stop:
                         _sub(notations, "tied", type="stop")
                     if tie_start:
@@ -301,13 +361,14 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
     if title:
         _sub(_sub(root, "work"), "work-title", title)
     plist = _sub(root, "part-list")
-    for pid, name in (("P1", "Melodia"), ("P2", "Redução"), ("P3", "Redução II")):
-        sp = _sub(plist, "score-part", id=pid)
+    names = ["Melodia", "Redução", "Redução II", *red.grand]
+    for k, name in enumerate(names):
+        sp = _sub(plist, "score-part", id=f"P{k + 1}")
         _sub(sp, "part-name", name)
 
     mel = _sub(root, "part", id="P1")
-    pianos = [_sub(root, "part", id="P2"), _sub(root, "part", id="P3")]
-    piano_clefs: list[tuple[str, ...] | None] = [None, None]
+    pianos = [_sub(root, "part", id=f"P{k + 2}") for k in range(len(names) - 1)]
+    piano_clefs: list[tuple[str, ...] | None] = [None] * len(pianos)
     clef = None
     mel_8va = _ottava_flags(
         [rm.melody for rm in red.measures], [rm.melody_clef == "G" for rm in red.measures]
@@ -403,6 +464,7 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
                         fermatas,
                         v == 1,
                         beat_group(m.time),
+                        cross=p >= 2,
                     )
                 if p == 0 and k == 0 and top_8va[i] and (i == last or not top_8va[i + 1]):
                     _octave_shift(pm, "stop", 1)
