@@ -96,9 +96,9 @@ def test_timemap_warning_names_the_measures_that_go_back():
 
 
 def test_info_prints_the_timemap_warning(monkeypatch, capsys):
-    from score2video import cli
+    from score2video import api, cli
 
     broken = _score_with_measure_starts([30.0, 4.0])
-    monkeypatch.setattr(cli, "load_score", lambda *a, **k: broken)
+    monkeypatch.setattr(api, "load_score", lambda *a, **k: broken)
     assert cli.main(["info", "whatever.musicxml"]) == 0
     assert "warning: the score's timemap goes backwards" in capsys.readouterr().err

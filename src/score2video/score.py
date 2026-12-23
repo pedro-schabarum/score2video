@@ -65,6 +65,9 @@ def _engrave(
         "condense": "encoded",
         "condenseFirstPage": True,
         "systemDivider": "none",
+        # element ids from a checksum of the file: the same file gives the same ids in every
+        # process, so a page drawn by one and note times computed by another still match
+        "xmlIdChecksum": True,
     }
     if strip:  # the whole piece on one long system, for the scrolling layouts
         options["breaks"] = "none"

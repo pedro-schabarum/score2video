@@ -197,6 +197,33 @@ cursor on every note instead of spreading them evenly:
 A good workflow: render with `--fit`, open a few `--preview` frames where the cursor is visibly off,
 and add an anchor there.
 
+## Python API
+
+The command line is a thin layer over `score2video.api`, which a program (a web worker, a
+notebook) can call directly: paths and plain options in, objects out, nothing printed.
+
+```python
+from score2video import api
+
+result = api.sync("piece.musicxml", "piece.mp3", progress=print)  # progress(stage, fraction)
+score = api.load_score("piece.musicxml")
+data = api.report_data(score, result)        # the sync report as JSON-ready data
+times = api.note_times(score, result.anchors)  # element id -> audio second, for a player page
+
+options = api.RenderOptions.from_dict({"style": "cinematic", "title": "Piece"})  # = render flags
+api.render("piece.musicxml", "piece.mp4", audio="piece.mp3", anchors=result.anchors,
+           options=options, progress=print, cancel=lambda: False)
+```
+
+- `RenderOptions` has one field per `render` flag (a test keeps them in step); `from_dict` and
+  `to_dict` turn it into JSON and back, rejecting unknown keys and options that clash.
+- `render(..., cancel=fn)` checks `fn()` between frames; when it turns true the render stops,
+  ffmpeg is killed, the unfinished file is removed and `api.Cancelled` is raised.
+- `anchors_from_json`, `anchors_to_json` and `validate_anchors` handle anchors without files.
+- Element ids come from a checksum of the file, so the same file gives the same note ids in
+  every process: a page drawn by one and note times computed by another match.
+- `api.info`, `api.preview` and `api.reduce` mirror the other commands.
+
 ## How it works
 
 ```

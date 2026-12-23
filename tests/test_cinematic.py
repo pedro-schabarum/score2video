@@ -246,7 +246,8 @@ def test_excerpt_must_be_in_order():
 def test_clock_times_and_excerpt_clock():
     import argparse
 
-    from score2video.cli import _Clock, _clock_time
+    from score2video.api import _Clock
+    from score2video.cli import _clock_time
     from score2video.sync import TimeWarp
 
     assert (

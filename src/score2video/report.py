@@ -153,17 +153,110 @@ def analyse(score: Score, result: SyncResult) -> tuple[dict, list[Stretch]]:
     return data, stretches
 
 
-def _measure_ticks(score: Score) -> list[tuple[int, float]]:
+def _measure_ticks(measures: list[dict]) -> list[tuple[int, float]]:
+    """Every few measures (about 16 along the chart): (number, audio time)."""
+    step = max(1, int(np.ceil(len(measures) / 16)))
+    return [(m["number"], m["audio_time"]) for k, m in enumerate(measures) if k % step == 0]
+
+
+REPORT_VERSION = 1
+
+
+def report_data(score: Score, result: SyncResult) -> dict:
+    """Everything the report shows, as plain JSON-ready data: per attack where the video puts it
+    and whether it was heard, the onsets, anchors, speed between anchors, the measures and the
+    stretches to check. The HTML page is drawn from this; an editor can use it as it is."""
+    data, stretches = analyse(score, result)
+    warp = build_warp(score, anchors=result.anchors, audio_duration=result.duration or None)
+    matched = data["matched"]
+    attacks = [
+        {
+            "index": i,
+            "measure": m,
+            "note": n,
+            "score_time": float(t),
+            "audio_time": float(data["pred"][i]),
+            "heard": bool(data["heard"][i]),
+            "matched_time": float(matched[i]) if i in matched else None,
+        }
+        for i, (t, m, n) in enumerate(result.attacks)
+    ]
     starts = [e.t for e in score.events if e.measure_id]
-    n = len(starts)
-    step = max(1, int(np.ceil(n / 16)))
-    return [(k + 1, t) for k, t in enumerate(starts) if k % step == 0]
+    return {
+        "version": REPORT_VERSION,
+        "method": result.method,
+        "duration": float(result.duration),
+        "matched": int(result.matched),
+        "total": int(result.total),
+        "heard": int(data["heard"].sum()),
+        "max_drift": float(result.max_drift),
+        "rate_spread": [float(v) for v in result.rate_spread],
+        "usual_speed": float(data["usual"]),
+        "attacks": attacks,
+        "onsets": [float(t) for t in data["onsets"]],
+        "anchors": [
+            {
+                "measure": a.measure,
+                "note": a.note if a.measure is not None else None,
+                "time": float(a.time),
+                "score_time": float(s),
+            }
+            for a, (s, _) in zip(result.anchors, data["anchors"])
+        ],
+        "speed": [
+            {
+                "start": float(a0),
+                "end": float(a1),
+                "speed": float(v),
+                "score_start": float(s0),
+                "score_end": float(s1),
+                "jump": bool(v > JUMP * data["usual"] or v < data["usual"] / JUMP),
+            }
+            for a0, a1, v, s0, s1 in data["segs"]
+        ],
+        "measures": [
+            {"number": k, "score_time": float(t), "audio_time": float(warp.to_audio(t))}
+            for k, t in enumerate(starts, 1)
+        ],
+        "stretches": [
+            {
+                "kind": s.kind,
+                "first": {"measure": s.first[0], "note": s.first[1]},
+                "last": {"measure": s.last[0], "note": s.last[1]},
+                "start": float(s.start),
+                "end": float(s.end),
+                "detail": s.detail,
+                "weight": float(s.weight),
+            }
+            for s in stretches
+        ],
+    }
 
 
 def render_report(score: Score, result: SyncResult, title: str = "") -> str:
-    data, stretches = analyse(score, result)
-    st, pred, heard = data["st"], data["pred"], data["heard"]
-    dur = max(result.duration, float(pred.max()) if len(pred) else 1.0, 1.0)
+    return render_report_html(report_data(score, result), title=title)
+
+
+def render_report_html(data: dict, title: str = "") -> str:
+    """The report page, from `report_data`."""
+    attacks = data["attacks"]
+    st = np.array([a["score_time"] for a in attacks])
+    pred = np.array([a["audio_time"] for a in attacks])
+    heard = np.array([a["heard"] for a in attacks], bool)
+    stretches = [
+        Stretch(
+            s["kind"],
+            (s["first"]["measure"], s["first"]["note"]),
+            (s["last"]["measure"], s["last"]["note"]),
+            s["start"],
+            s["end"],
+            s["detail"],
+            s["weight"],
+        )
+        for s in data["stretches"]
+    ]
+    anchors = data["anchors"]
+    dur = max(data["duration"], float(pred.max()) if len(pred) else 1.0, 1.0)
 
     W, L, R = 1100, 64, 1040
     T, B = 40, 404  # top chart
@@ -171,8 +264,8 @@ def render_report(score: Score, result: SyncResult, title: str = "") -> str:
     x = lambda a: L + (R - L) * a / dur
 
     # how far each attack is from a steady performance at the usual speed (seconds)
-    usual = data["usual"]
-    s0, a0 = data["anchors"][0] if data["anchors"] else (0.0, 0.0)
+    usual = data["usual_speed"]
+    s0, a0 = (anchors[0]["score_time"], anchors[0]["time"]) if anchors else (0.0, 0.0)
     steady = lambda s: a0 + (s - s0) / usual
     dev = pred - np.array([steady(float(s)) for s in st])
     lim = max(float(np.percentile(np.abs(dev), 99)) if len(dev) else 1.0, 0.5) * 1.15
@@ -189,9 +282,7 @@ def render_report(score: Score, result: SyncResult, title: str = "") -> str:
                 f"{html.escape(s.detail)}</title></rect>"
             )
     # measures along the top, at the moment the video reaches them
-    warp = build_warp(score, anchors=result.anchors, audio_duration=result.duration or None)
-    for m, t in _measure_ticks(score):
-        at = warp.to_audio(t)
+    for m, at in _measure_ticks(data["measures"]):
         add(
             f'<line x1="{x(at):.1f}" x2="{x(at):.1f}" y1="{T}" y2="{B}" stroke="#000" opacity="0.07"/>'
         )
@@ -219,9 +310,8 @@ def render_report(score: Score, result: SyncResult, title: str = "") -> str:
         )
     pts = " ".join(f"{x(a):.1f},{y(d):.1f}" for a, d in zip(pred, dev))
     add(f'<polyline points="{pts}" fill="none" stroke="#c08a2b" stroke-width="1.6"/>')
-    labels = result.attacks
     for i, (a, d) in enumerate(zip(pred, dev)):
-        m, n = labels[i][1], labels[i][2]
+        m, n = attacks[i]["measure"], attacks[i]["note"]
         px, py = x(a), y(d)
         if heard[i]:
             add(
@@ -232,14 +322,16 @@ def render_report(score: Score, result: SyncResult, title: str = "") -> str:
                 f'<path d="M{px - 2.5:.1f} {py - 2.5:.1f}l5 5m0 -5l-5 5" stroke="#e0533d" stroke-width="1.2">'
                 f"<title>m. {m}, note {n}: {_clock(a)} (not heard: placed by the tempo)</title></path>"
             )
-    for an, (s, _) in zip(result.anchors, data["anchors"]):
-        where = f"m. {an.measure}, note {an.note}" if an.measure is not None else "end"
+    for an in anchors:
+        where = f"m. {an['measure']}, note {an['note']}" if an["measure"] is not None else "end"
         add(
-            f'<circle cx="{x(an.time):.1f}" cy="{y(an.time - steady(s)):.1f}" r="3.6" fill="none" stroke="#111" stroke-width="1.2">'
-            f"<title>anchor: {where} at {_clock(an.time)}</title></circle>"
+            f'<circle cx="{x(an["time"]):.1f}" cy="{y(an["time"] - steady(an["score_time"])):.1f}" r="3.6" fill="none" stroke="#111" stroke-width="1.2">'
+            f"<title>anchor: {where} at {_clock(an['time'])}</title></circle>"
         )
     # speed against the written tempo
-    segs = data["segs"]
+    segs = [
+        (g["start"], g["end"], g["speed"], g["score_start"], g["score_end"]) for g in data["speed"]
+    ]
     vmax = max([seg[2] for seg in segs] + [usual * 2.2, 1.2])
     vy = lambda v: TB - (TB - TT) * min(v, vmax) / vmax
     for ref, name in ((1.0, "written"), (usual, "usual")):
@@ -291,7 +383,7 @@ def render_report(score: Score, result: SyncResult, title: str = "") -> str:
     )
     method = (
         "matched by onsets"
-        if result.method == "onsets"
+        if data["method"] == "onsets"
         else "few attacks heard: placed by pitch content, then onsets"
     )
     return f"""<!DOCTYPE html>
@@ -310,10 +402,10 @@ code {{ background: #f3f3f3; padding: 1px 4px; border-radius: 3px; }}
 svg {{ width: 100%; height: auto; }}
 </style></head><body>
 <h1>Sync report{(": " + html.escape(title)) if title else ""}</h1>
-<div class="sub">{method}; {len(result.anchors)} anchors. Hover the chart for measures and times.</div>
+<div class="sub">{method}; {len(anchors)} anchors. Hover the chart for measures and times.</div>
 <div class="stats">
 <span><b>{n_heard}/{total}</b> attacks heard ({100 * n_heard / max(total, 1):.0f}%)</span>
-<span><b>{_clock(result.anchors[0].time) if result.anchors else "-"}</b> first note</span>
+<span><b>{_clock(anchors[0]["time"]) if anchors else "-"}</b> first note</span>
 <span><b>{usual:.2f}x</b> usual speed against the written tempo</span>
 <span><b>{len(stretches)}</b> stretches to check</span>
 </div>

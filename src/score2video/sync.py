@@ -55,17 +55,45 @@ def load_anchors(path: str | Path) -> list[Anchor]:
     """Read a JSON list such as
     [{"measure": 1, "time": 0.4}, {"measure": 40, "note": 3, "time": 64.5}, {"end": 70.0}].
     `note` counts the attacks inside the measure, so a ritardando can be pinned note by note."""
+    return anchors_from_json(json.loads(Path(path).read_text()))
+
+
+def anchors_from_json(items: list[dict]) -> list[Anchor]:
+    """Anchors from the JSON list that `load_anchors` reads (already parsed)."""
+    if not isinstance(items, list):
+        raise ValueError("anchors must be a list")  # noqa: TRY004 (bad input, one error type)
     anchors: list[Anchor] = []
-    for item in json.loads(Path(path).read_text()):
-        if "measure" in item:
-            anchors.append(
-                Anchor(float(item["time"]), int(item["measure"]), int(item.get("note", 1)))
-            )
-        elif "end" in item:
-            anchors.append(Anchor(float(item["end"])))
-        else:
-            raise ValueError(f"bad anchor: {item!r}")
+    for item in items:
+        try:
+            if "measure" in item and item["measure"] is not None:
+                anchor = Anchor(float(item["time"]), int(item["measure"]), int(item.get("note", 1)))
+            elif "end" in item:
+                anchor = Anchor(float(item["end"]))
+            else:
+                raise KeyError
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"bad anchor: {item!r}") from None
+        if anchor.time < 0:
+            raise ValueError(f"bad anchor: {item!r} (negative time)")
+        anchors.append(anchor)
     return anchors
+
+
+def anchors_to_json(anchors: list[Anchor]) -> list[dict]:
+    return [
+        {"measure": a.measure, "note": a.note, "time": round(a.time, 3)}
+        if a.measure is not None
+        else {"end": round(a.time, 3)}
+        for a in anchors
+    ]
+
+
+def validate_anchors(score: Score, anchors: list[Anchor]) -> None:
+    """Raise ValueError (with a message for the person who set them) unless the anchors point at
+    attacks of this score and both score and audio times go forward."""
+    if not anchors:
+        raise ValueError("no anchors")
+    build_warp(score, anchors=anchors)
 
 
 def _attack_times(score: Score) -> list[list[float]]:

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- `score2video.api`: the commands as functions for other programs (the coming web app's
+  workers). `info`, `sync`, `render`, `preview` and `reduce` take paths and plain options and
+  return objects; nothing is printed. The command line now goes through it.
+- Progress: `sync(..., progress=fn)` and `render(..., progress=fn)` call `fn(stage, fraction)`.
+- Cancelling: `render(..., cancel=fn)` stops when `fn()` turns true, kills ffmpeg, removes the
+  unfinished file and raises `api.Cancelled`. Any error while frames are written now also removes
+  the half-written video.
+- `RenderOptions`: one field per `render` flag, from and to JSON (`from_dict`, `to_dict`), with the
+  checks the command line made (layout and style that clash, credits without a closing card).
+- `report_data(score, result)`: the sync report as JSON-ready data (attacks, onsets, anchors,
+  speed, measures, stretches to check). The HTML page is drawn from it, byte for byte as before.
+- `note_times(score, anchors)`: the audio time of every note, rest and measure, by the ids drawn
+  on the pages.
+- Anchors without files: `anchors_from_json`, `anchors_to_json` and `validate_anchors`.
+  `anchors_to_json` moved from `autosync` to `sync` (also in `api`).
+- Element ids are now seeded from a checksum of the file (`xmlIdChecksum`): the same file gives
+  the same ids in every process. Ids written in the file are kept as before.
+
 ## 0.6.1 (2026-12-23)
 
 - `sync`: when a piece is aligned by chroma (orchestral legato, soft openings), each attack then

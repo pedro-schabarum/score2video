@@ -97,16 +97,16 @@ def test_one_system_per_page_gives_more_pages_and_centres_content():
 
 
 def test_default_scale_follows_the_video_height(monkeypatch, tmp_path):
-    from score2video import cli
+    from score2video import api, cli
 
     seen = {}
-    real = cli.load_score
+    real = api.load_score
 
     def spy(path, **kw):
         seen.update(kw)
         return real(path, **kw)
 
-    monkeypatch.setattr(cli, "load_score", spy)
+    monkeypatch.setattr(api, "load_score", spy)
     out = tmp_path / "p.png"
     args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "960x540"]
     assert cli.main([*args, "--preview", "1", "-o", str(out)]) == 0
@@ -114,16 +114,16 @@ def test_default_scale_follows_the_video_height(monkeypatch, tmp_path):
 
 
 def test_default_scale_follows_the_smaller_side_for_vertical_video(monkeypatch, tmp_path):
-    from score2video import cli
+    from score2video import api, cli
 
     seen = {}
-    real = cli.load_score
+    real = api.load_score
 
     def spy(path, **kw):
         seen.update(kw)
         return real(path, **kw)
 
-    monkeypatch.setattr(cli, "load_score", spy)
+    monkeypatch.setattr(api, "load_score", spy)
     args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "540x960"]
     assert cli.main([*args, "--preview", "1", "-o", str(tmp_path / "v.png")]) == 0
     assert seen["scale"] == 47  # as for 960x540 (55), a little smaller to fit 3 measures

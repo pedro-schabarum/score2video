@@ -80,6 +80,11 @@ def encode(
             proc.stdin.close()
         except BrokenPipeError:
             pass  # ffmpeg quit early; its log explains why
+        except BaseException:  # the frames stopped (cancelled, an error): no half-written video
+            proc.kill()
+            proc.wait()
+            Path(out).unlink(missing_ok=True)
+            raise
         if proc.wait() != 0:
             log.seek(0)
             raise RuntimeError(f"ffmpeg failed:\n{log.read().decode(errors='replace')}")

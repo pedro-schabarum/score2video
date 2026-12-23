@@ -26,6 +26,7 @@ from __future__ import annotations
 import subprocess
 import wave
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -991,10 +992,16 @@ def suggest_anchors(
     tolerance: float = 0.03,
     rates: tuple[float, ...] | None = None,
     audio_duration: float | None = None,
+    progress: Callable[[str, float], None] | None = None,
 ) -> SyncResult:
-    """Anchors that make the score follow the recording; see the module docstring."""
+    """Anchors that make the score follow the recording; see the module docstring.
+
+    `progress(stage, fraction)` is called as the work goes on (fraction from 0 to 1)."""
+    step = progress or (lambda stage, fraction: None)
+    step("decode", 0.0)
     y = decode_mono(audio) if not isinstance(audio, np.ndarray) else audio
     duration = audio_duration or len(y) / SR
+    step("onsets", 0.1)
     raw = detect_onsets(y)
     onsets = drop_lead_in(raw)
 
@@ -1009,6 +1016,7 @@ def suggest_anchors(
         rates = tuple(sorted({1.0, round(ratio, 3), 0.8, 1.25}))
     audible = len(y) >= 0.3 * SR * score.duration and float(np.abs(y).max()) > 1e-4
     guide, similarity = None, 0.0
+    step("chroma", 0.25)
     if score.notes and audible and len(score_t) >= 2:
         # chroma knows roughly where the music is; the onsets then say exactly when
         guide, similarity = chroma_path(score, y, onsets, score_t, quality=True)
@@ -1020,6 +1028,7 @@ def suggest_anchors(
     # the last attack is left to `_final_chord`: matched with the rest, a long final
     # ritardando makes it cheaper to slip the whole piece by one attack than to wait for it
     body = score_t[:-1] if len(score_t) >= 3 else score_t
+    step("match", 0.55)
     path = match(body, onsets, rates=rates)
     reliable = guide is not None and similarity >= GUIDE_MIN_SIMILARITY
     if reliable and not _trusted(path, guide[: len(body)], len(body)):
@@ -1039,6 +1048,7 @@ def suggest_anchors(
         matched = int(sum(d < 0.08 for d in near))
     if len(path) < 2:
         raise ValueError("could not match the audio to the score (too few onsets found)")
+    step("finish", 0.9)
     path = _final_chord(path, score_t, onsets, y)
     if method == "onsets":
         matched = len(path)
@@ -1049,6 +1059,7 @@ def suggest_anchors(
     a = np.array([p.audio_t for p in path])
     drift = np.abs((a - a[0]) - (s - s[0]))
     local = np.diff(a) / np.maximum(np.diff(s), 1e-9)
+    step("done", 1.0)
     return SyncResult(
         anchors=anchors,
         matched=matched,
@@ -1062,12 +1073,3 @@ def suggest_anchors(
         onset_times=[float(t) for t in onsets.times],
         duration=float(duration),
     )
-
-
-def anchors_to_json(anchors: list[Anchor]) -> list[dict]:
-    return [
-        {"measure": a.measure, "note": a.note, "time": round(a.time, 3)}
-        if a.measure is not None
-        else {"end": round(a.time, 3)}
-        for a in anchors
-    ]

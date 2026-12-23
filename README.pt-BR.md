@@ -137,3 +137,30 @@ de execução); entre as âncoras o cursor é interpolado linearmente:
 
 Documentação completa, limitações e desenvolvimento: veja o [README em inglês](README.md) e o
 [roadmap](docs/ROADMAP.md).
+
+## API Python
+
+A linha de comando é uma camada fina sobre `score2video.api`, que um programa (um worker web, um
+notebook) chama direto: caminhos e opções simples entram, objetos saem, nada é impresso.
+
+```python
+from score2video import api
+
+result = api.sync("obra.musicxml", "obra.mp3", progress=print)  # progress(etapa, fração)
+score = api.load_score("obra.musicxml")
+dados = api.report_data(score, result)         # o relatório do sync como dados JSON
+tempos = api.note_times(score, result.anchors)  # id do elemento -> segundo do áudio
+
+opcoes = api.RenderOptions.from_dict({"style": "cinematic", "title": "Obra"})  # = flags do render
+api.render("obra.musicxml", "obra.mp4", audio="obra.mp3", anchors=result.anchors,
+           options=opcoes, progress=print, cancel=lambda: False)
+```
+
+- `RenderOptions` tem um campo por flag do `render` (um teste mantém os dois iguais); `from_dict` e
+  `to_dict` convertem de e para JSON, recusando chaves desconhecidas e opções incompatíveis.
+- `render(..., cancel=fn)` confere `fn()` entre os quadros; se der verdadeiro, o render para, o
+  ffmpeg é encerrado, o arquivo incompleto é apagado e sai `api.Cancelled`.
+- `anchors_from_json`, `anchors_to_json` e `validate_anchors` tratam âncoras sem arquivo.
+- Os ids dos elementos vêm de um checksum do arquivo: o mesmo arquivo dá os mesmos ids em
+  qualquer processo, então a página desenhada por um e os tempos calculados por outro batem.
+- `api.info`, `api.preview` e `api.reduce` espelham os outros comandos.
