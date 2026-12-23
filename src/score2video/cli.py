@@ -20,10 +20,12 @@ from .autosync import anchors_to_json, suggest_anchors
 from .cinematic import CinematicRenderer
 from .encode import encode, probe_duration, require_ffmpeg
 from .frames import THEMES, FrameRenderer
+from .layout import parse_page
 from .score import Score, load_score, timemap_warning
 from .sync import TimeWarp, build_warp, load_anchors
 
 CHUNK = 6  # frames a worker returns at once
+FIT_HEIGHT = 0.66  # cinematic: tallest system, as a share of the frame (title above, author below)
 
 
 def _clock_time(text: str) -> float:
@@ -213,6 +215,7 @@ def _worker_frames(span: tuple[int, int]) -> list[bytes]:
 def _render(args: argparse.Namespace) -> int:
     width, height = args.size
     cinematic = args.style == "cinematic"
+    chosen_scale = args.scale is not None
     if args.scale is None:  # sizes chosen for 1080p; the smaller side sets the proportion, so a
         # vertical 1080x1920 video gets the same notation size as a horizontal 1920x1080 one
         args.scale = max(round((110 if cinematic else 80) * min(width, height) / 1080), 20)
@@ -260,6 +263,24 @@ def _render(args: argparse.Namespace) -> int:
         systems_per_page=args.systems_per_page,
         strip=strip,
     )
+    if cinematic and not strip and scroll != "stack" and not chosen_scale:
+        # a tall system (a reduction with two pianos and a harp) must fit between the title and
+        # the author: shrink the notation until the tallest one does
+        tallest = max(
+            (b.y1 - b.y0 for svg in score.pages for b in parse_page(svg).systems), default=0
+        )
+        room = FIT_HEIGHT * height
+        if tallest > room:
+            args.scale = max(int(args.scale * room / tallest), 20)
+            print(f"notation scaled to {args.scale}% so every system fits", file=sys.stderr)
+            score = load_score(
+                args.score,
+                width=width,
+                height=height,
+                scale=args.scale,
+                systems_per_page=args.systems_per_page,
+                strip=strip,
+            )
     _warn_timemap(score)
     opts = {
         "size": args.size,
