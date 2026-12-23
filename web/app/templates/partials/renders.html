@@ -1,0 +1,35 @@
+<div id="renders">
+{% if renders %}
+<table class="runs">
+  <thead><tr><th>Nº</th><th>Quando</th><th>Âncoras</th><th>Vídeo</th><th>Duração</th><th>Tamanho</th><th>Situação</th><th></th></tr></thead>
+  <tbody>
+  {% for r, job in renders %}
+  {% set o = r.options %}
+  <tr data-number="{{ r.number }}">
+    <td>nº {{ r.number }}</td>
+    <td>{{ r.created_at | when }}</td>
+    <td>{% if r.anchor_version %}v{{ r.anchor_version }}{% else %}tempo escrito{% endif %}</td>
+    <td>{{ o.style | style }} · {{ o.layout | layout }} · {{ o.size[0] }}×{{ o.size[1] }}{% if o.start is not none or o.end is not none %} · trecho{% endif %}</td>
+    <td>{% if r.duration %}{{ r.duration | clock }}{% endif %}</td>
+    <td>{{ r.size | filesize }}</td>
+    <td>
+      {% if r.video_key %}<span class="ok">pronto</span>
+      {% elif job %}<span class="{{ 'error' if job.status in ('failed', 'canceled') else 'muted' }}" title="{{ job.error or '' }}">{{ job.status | job_status }}{% if job.status == 'running' %} ({{ (job.progress * 100) | round | int }}%){% endif %}</span>
+      {% endif %}
+    </td>
+    <td class="actions">
+      {% if r.video_key %}
+      <button type="button" class="link watch" data-src="/api/projects/{{ project_id }}/renders/{{ r.number }}/video">assistir</button> ·
+      <a href="/api/projects/{{ project_id }}/renders/{{ r.number }}/download">baixar</a> ·
+      {% endif %}
+      <button type="button" class="link remove" data-number="{{ r.number }}">apagar</button>
+    </td>
+  </tr>
+  {% if r.messages %}<tr class="notes"><td></td><td colspan="7" class="muted">{{ r.messages | join(" · ") }}</td></tr>{% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">Nenhum vídeo ainda.</p>
+{% endif %}
+</div>

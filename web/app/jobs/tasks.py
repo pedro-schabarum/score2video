@@ -22,7 +22,16 @@ from sqlalchemy.exc import IntegrityError
 from app.jobs import state
 from app.jobs.checks import CheckError, audio_peaks, check_art, check_audio, check_score
 from app.jobs.runtime import Runtime, get_runtime
-from app.models import AnchorOrigin, AnchorSet, Asset, AssetKind, Job, Project, SyncRun
+from app.models import (
+    AnchorOrigin,
+    AnchorSet,
+    Asset,
+    AssetKind,
+    Job,
+    Project,
+    Render,
+    SyncRun,
+)
 from app.services.editor import editor_key
 
 log = logging.getLogger(__name__)
@@ -30,6 +39,10 @@ log = logging.getLogger(__name__)
 
 class JobError(Exception):
     """A failure with a message for the person (not a bug)."""
+
+
+class JobCanceled(Exception):
+    """The job saw its row canceled (or gone) and stopped, cleaning up after itself."""
 
 
 def _sha256(path: Path) -> str:
@@ -50,6 +63,9 @@ def _run(job_id: str, work) -> None:
         result = work(rt, job)
     except JobError as e:
         state.fail(rt, jid, str(e))
+        return
+    except JobCanceled:
+        state.cancel(rt, jid)  # a no-op when the page already did it
         return
     except JobTimeoutException:  # raised inside the job by RQ's alarm
         rq_job = get_current_job()
@@ -247,6 +263,150 @@ def _sync(rt: Runtime, job: Job) -> dict:
         "anchor_set_id": str(anchor_set.id),
         "anchor_version": version,
         "metrics": metrics,
+    }
+
+
+# --- previews and renders --------------------------------------------------------------------
+
+
+def _fetch_inputs(rt: Runtime, job: Job, folder: Path) -> dict:
+    """Downloads what the job renders from; the anchors as the core's objects. JobError when a
+    file was replaced or removed since the job was asked for."""
+    p = job.params
+    with rt.sessions() as db:
+        assets = {}
+        for name in ("score", "audio", "art"):
+            asset_id = p.get(f"{name}_asset_id")
+            if asset_id is None:
+                continue
+            asset = db.get(Asset, uuid.UUID(asset_id))
+            if asset is None:
+                raise JobError(f"o arquivo ({name}) foi trocado ou apagado; peça de novo")
+            assets[name] = asset.key
+        anchors = None
+        if p.get("anchor_set_id"):
+            found = db.get(AnchorSet, uuid.UUID(p["anchor_set_id"]))
+            if found is None:
+                raise JobError("a versão das âncoras foi apagada")
+            anchors = api.anchors_from_json(found.anchors)
+    paths = {}
+    for name, key in assets.items():
+        paths[name] = folder / f"{name}{Path(key).suffix}"
+        rt.storage.download_to(key, paths[name])
+    return {"paths": paths, "anchors": anchors}
+
+
+def _options(rt: Runtime, params: dict, inputs: dict, processes: int) -> api.RenderOptions:
+    values = dict(params["options"])
+    values["background"] = str(inputs["paths"]["art"]) if "art" in inputs["paths"] else None
+    values["jobs"] = processes
+    values["auto_sync"] = False
+    try:
+        return api.RenderOptions.from_dict(values)
+    except ValueError as e:  # checked by the API; never trust that alone
+        raise JobError(f"opções inválidas: {e}") from e
+
+
+def run_preview(job_id: str) -> None:
+    _run(job_id, _preview)
+
+
+def _preview(rt: Runtime, job: Job) -> dict:
+    progress = state.Progress(rt, job.id)
+    with TemporaryDirectory(prefix="s2v-") as tmp:
+        progress("download", 0.05)
+        inputs = _fetch_inputs(rt, job, Path(tmp))
+        opts = _options(rt, job.params, inputs, 1)
+        progress("engrave", 0.3)
+        out = Path(tmp) / "preview.png"
+        try:
+            api.preview(
+                inputs["paths"]["score"],
+                out,
+                float(job.params["at"]),
+                audio=inputs["paths"]["audio"],
+                options=opts,
+                anchors=inputs["anchors"],
+            )
+        except ValueError as e:
+            raise JobError(str(e)) from e
+        progress("upload", 0.9)
+        key = f"projects/{job.project_id}/previews/{job.id}.png"
+        rt.storage.upload_file(key, out, "image/png")
+    rt.storage.delete_others(f"projects/{job.project_id}/previews/", keep=key)
+    return {"key": key, "url": f"/api/projects/{job.project_id}/previews/{job.id}"}
+
+
+CANCEL_CHECK = 1.0  # seconds between looks at the job's row while frames are made
+
+
+def run_render(job_id: str) -> None:
+    _run(job_id, _render)
+
+
+def _render(rt: Runtime, job: Job) -> dict:
+    began = time.monotonic()
+    progress = state.Progress(rt, job.id)
+    render_id = uuid.UUID(job.params["render_id"])
+    last = [0.0, False]
+
+    def canceled() -> bool:
+        """The row says canceled, or is gone (the project was deleted)."""
+        now = time.monotonic()
+        if now - last[0] >= CANCEL_CHECK:
+            last[0] = now
+            with rt.sessions() as db:
+                row = db.get(Job, job.id)
+                last[1] = row is None or row.status not in state.LIVE
+        return last[1]
+
+    messages: list[str] = []
+    with TemporaryDirectory(prefix="s2v-") as tmp:
+        progress("download", 0.01)
+        inputs = _fetch_inputs(rt, job, Path(tmp))
+        opts = _options(rt, job.params, inputs, rt.settings.render_processes)
+        out = Path(tmp) / "video.mp4"
+        try:
+            result = api.render(
+                inputs["paths"]["score"],
+                out,
+                audio=inputs["paths"]["audio"],
+                options=opts,
+                anchors=inputs["anchors"],
+                progress=progress.part(0.03, 0.95),
+                cancel=canceled,
+                log=messages.append,
+            )
+        except api.Cancelled as e:
+            raise JobCanceled() from e
+        except ValueError as e:
+            raise JobError(str(e)) from e
+        if canceled():
+            raise JobCanceled()
+        progress("upload", 0.96)
+        key = f"projects/{job.project_id}/renders/{render_id}.mp4"
+        rt.storage.upload_file(key, out, "video/mp4")
+        size = out.stat().st_size
+
+    with rt.sessions() as db:
+        render = db.get(Render, render_id)
+        row = db.get(Job, job.id)
+        if render is None or row is None or row.status not in state.LIVE:
+            rt.storage.delete_sync(key)  # deleted or canceled while uploading
+            raise JobCanceled()
+        render.video_key, render.size = key, size
+        render.duration, render.frames, render.scale = result.duration, result.frames, result.scale
+        render.messages = messages
+        render.core_version = score2video.__version__
+        render.finished_at = datetime.now(UTC)
+        number = render.number
+        db.commit()
+    return {
+        "render_id": str(render_id),
+        "number": number,
+        "size": size,
+        "duration": round(result.duration, 3),
+        "seconds": round(time.monotonic() - began, 1),
     }
 
 

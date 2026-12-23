@@ -125,3 +125,35 @@ class AnchorSetCreate(BaseModel):
 
     parent_version: int | None = None  # the version it was edited from; None = from scratch
     anchors: list[dict]
+
+
+class RenderRequest(BaseModel):
+    """A preview or a render. `options`: the core's render options (`RenderOptions`, one per
+    flag of `score2video render`), as JSON; `background`, `jobs` and `auto_sync` are the
+    server's."""
+
+    options: dict = {}
+    use_anchors: bool = True  # False: the tempo written in the score
+    anchor_version: int | None = None  # None: the newest for the current score
+    use_art: bool = True  # the project's art behind the cinematic style
+    at: float | None = None  # previews: the second of the recording shown
+
+
+class RenderRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    number: int
+    job_id: uuid.UUID | None
+    anchor_version: int | None
+    options: dict
+    size: int | None
+    duration: float | None
+    frames: int | None
+    scale: int | None
+    messages: list
+    core_version: str
+    created_at: datetime
+    finished_at: datetime | None
+    ready: bool = False  # the video is in the storage
+    job: "JobRead | None" = None

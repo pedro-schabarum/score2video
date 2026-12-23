@@ -10,7 +10,8 @@ import uuid
 import redis
 import redis.asyncio as aredis
 
-FAST = "fast"  # validation and sync: seconds. Render (W4) gets its own queue.
+FAST = "fast"  # validation, sync, previews: seconds
+RENDER = "render"  # videos: minutes; one worker, so renders do not fight over the CPU
 
 
 def channel(job_id: uuid.UUID | str) -> str:

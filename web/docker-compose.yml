@@ -39,6 +39,19 @@ services:
       redis: { condition: service_started }
       minio: { condition: service_started }
 
+  # Videos (RQ, render queue): minutes each, one at a time so they do not fight over the CPU.
+  # Each render uses up to 4 processes for the frames (S2V_RENDER_PROCESSES, 0 = the cores).
+  worker-render:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    command: python -m app.worker render
+    environment: *env
+    depends_on:
+      api: { condition: service_started }
+      redis: { condition: service_started }
+      minio: { condition: service_started }
+
   postgres:
     image: postgres:16-alpine
     environment:

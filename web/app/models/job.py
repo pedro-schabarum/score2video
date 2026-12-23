@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     DateTime,
     Enum,
     Float,
@@ -30,6 +31,8 @@ def _enum(cls) -> Enum:
 class JobKind(enum.StrEnum):
     validate = "validate"  # check an uploaded file (fast queue)
     sync = "sync"  # score + audio -> anchors and report (fast queue)
+    preview = "preview"  # one frame of the video, as a PNG (fast queue)
+    render = "render"  # the video (render queue: minutes, one at a time)
 
 
 class JobStatus(enum.StrEnum):
@@ -127,3 +130,43 @@ class SyncRun(Base):
     report_html_key: Mapped[str] = mapped_column(String(300))
     core_version: Mapped[str] = mapped_column(String(40), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Render(Base):
+    """A video of a project: what it was made from and with which options, so it can be made
+    again; the file itself once the job has finished."""
+
+    __tablename__ = "render"
+    __table_args__ = (UniqueConstraint("project_id", "number"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("project.id", ondelete="CASCADE"), index=True
+    )
+    number: Mapped[int] = mapped_column(Integer)  # 1, 2, 3... per project, for the URLs
+    job_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("job.id", ondelete="SET NULL"), default=None
+    )
+    anchor_set_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("anchor_set.id", ondelete="SET NULL"), default=None
+    )
+    anchor_version: Mapped[int | None] = mapped_column(Integer, default=None)  # None: as written
+    score_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("asset.id", ondelete="SET NULL"), default=None
+    )
+    audio_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("asset.id", ondelete="SET NULL"), default=None
+    )
+    art_asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("asset.id", ondelete="SET NULL"), default=None
+    )
+    options: Mapped[dict] = mapped_column(JSON)  # the core's RenderOptions.to_dict()
+    video_key: Mapped[str | None] = mapped_column(String(300), default=None)
+    size: Mapped[int | None] = mapped_column(BigInteger, default=None)  # bytes
+    duration: Mapped[float | None] = mapped_column(Float, default=None)  # seconds of video
+    frames: Mapped[int | None] = mapped_column(Integer, default=None)
+    scale: Mapped[int | None] = mapped_column(Integer, default=None)  # notation size used, %
+    messages: Mapped[list] = mapped_column(JSON, default=list)  # the core's notes (scaled...)
+    core_version: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

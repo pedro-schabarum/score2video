@@ -88,6 +88,7 @@ def settings(database_url, s3_endpoint) -> Settings:
         max_art_mb=1,
         redis_url=os.environ.get("S2V_TEST_REDIS_URL", "redis://unused:6379/0"),
         sse_keepalive=0.3,
+        render_processes=1,  # no frame processes inside the tests
     )
 
 
@@ -137,10 +138,11 @@ async def auth_client(client, user):
     return client
 
 
-def run_jobs(app) -> int:
-    """Runs every queued job, here, through RQ (no fork). Returns how many ran."""
+def run_jobs(app, *names: str) -> int:
+    """Runs every queued job of the queues (default: fast), here, through RQ (no fork).
+    Returns how many ran."""
     conn: redis.Redis = app.state.redis
-    queue = Queue(FAST, connection=conn)
-    pending = queue.count
-    SimpleWorker([queue], connection=conn).work(burst=True)
+    queues = [Queue(n, connection=conn) for n in (names or (FAST,))]
+    pending = sum(q.count for q in queues)
+    SimpleWorker(queues, connection=conn).work(burst=True)
     return pending

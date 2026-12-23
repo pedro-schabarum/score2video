@@ -26,10 +26,11 @@ from app.config import Settings
 from app.db import get_session
 from app.deps import get_app_settings, get_redis, get_storage
 from app.jobs.state import snapshot
-from app.models import AssetKind, JobKind, Project, User
+from app.models import AssetKind, Job, JobKind, Project, User
 from app.schemas import ProjectCreate
 from app.services import jobs as jobs_svc
 from app.services import projects as svc
+from app.services import renders as renders_svc
 from app.services.events import job_stream, sse
 from app.services.storage import Storage
 
@@ -49,6 +50,10 @@ STAGES = {
     "finish": "acertando o fim",
     "report": "montando o relatório",
     "editor": "preparando o editor",
+    "layout": "diagramando a partitura",
+    "frames": "desenhando os quadros",
+    "upload": "guardando o vídeo",
+    "sync": "sincronizando",
     "done": "pronto",
 }
 STATUSES = {
@@ -232,6 +237,7 @@ async def project_page(
             "sync_job": snapshot(live_sync) if live_sync else None,
             "can_sync": not blocker,
             "sync_blocker": blocker,
+            "render_count": len(await renders_svc.list_renders(db, user, project_id)),
             **await _syncs_context(db, user, project),
         },
     )
@@ -375,6 +381,90 @@ async def editor_page(
         "editor.html",
         {"user": user, "project": project, "version": v, "start": t},
     )
+
+
+def _size(n: int | None) -> str:
+    if not n:
+        return ""
+    return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{n / 1024:.0f} kB"
+
+
+templates.env.filters.update(filesize=_size)
+
+LAYOUTS = {
+    "pages": "páginas",
+    "scroll": "rolagem",
+    "slide": "fita parada",
+    "stack": "pilha (vertical)",
+}
+templates.env.filters.update(
+    layout=lambda v: LAYOUTS.get(v, v),
+    style=lambda v: {"plain": "simples", "cinematic": "cinematográfico"}.get(v, v),
+)
+
+
+async def _renders_context(db: AsyncSession, user: User, project: Project) -> dict:
+    items = []
+    for r in await renders_svc.list_renders(db, user, project.id):
+        job = await db.get(Job, r.job_id) if r.job_id else None
+        items.append((r, snapshot(job) if job else None))
+    return {"renders": items, "project_id": project.id}
+
+
+@router.get("/projects/{project_id}/render", response_class=HTMLResponse)
+async def render_page(
+    request: Request,
+    project_id: uuid.UUID,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    """The video: options, a preview, the render with its progress, and the videos made."""
+    if user is None:
+        return _to_login()
+    project = await svc.get_project(db, user, project_id)
+    current = svc.current_assets(project)
+    score = current.get(AssetKind.score)
+    sets = [
+        a
+        for a in await jobs_svc.list_anchor_sets(db, user, project_id)
+        if score is not None and a.score_asset_id == score.id
+    ]
+    blocker = ""
+    if AssetKind.score not in current or AssetKind.audio not in current:
+        blocker = "Envie a partitura e o áudio primeiro."
+    elif any(
+        a.check_error or a.checked_at is None
+        for a in (current[AssetKind.score], current[AssetKind.audio])
+    ):
+        blocker = "A partitura ou o áudio não passou (ou ainda está na) conferência."
+    art = current.get(AssetKind.art)
+    audio = current.get(AssetKind.audio)
+    return templates.TemplateResponse(
+        request,
+        "render.html",
+        {
+            "user": user,
+            "project": project,
+            "anchor_sets": sets,
+            "has_art": art is not None and not art.check_error and art.checked_at is not None,
+            "duration": (audio.meta.get("duration") if audio else None) or 0,
+            "blocker": blocker,
+            **await _renders_context(db, user, project),
+        },
+    )
+
+
+@router.get("/projects/{project_id}/renders", response_class=HTMLResponse)
+async def renders_fragment(
+    request: Request,
+    project_id: uuid.UUID,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED)
+    project = await svc.get_project(db, user, project_id)
+    return _fragment(request, "partials/renders.html", await _renders_context(db, user, project))
 
 
 # The report is HTML made by the core from the data; it has no scripts, and this keeps it so.

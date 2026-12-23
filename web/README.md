@@ -34,7 +34,8 @@ pip install -e .. -e ".[dev]"
 alembic upgrade head
 python -m app.cli create-user you@example.com
 uvicorn --factory app.main:create_app --reload
-python -m app.worker            # in another terminal
+python -m app.worker            # in another terminal (fast queue)
+python -m app.worker render     # and another, for videos
 ```
 
 On Windows the worker runs each job in its own process instead of a forked one (Windows has no
@@ -121,6 +122,27 @@ the storage: `/api/projects/{id}/editor/audio/{asset}` redirects to a pre-signed
 
 Plain JavaScript in `app/static/editor/` (no build, no library: the waveform is a canvas).
 
+## Videos
+
+`/projects/{id}/render` makes the video: the core's render options (style, layout, size, an
+excerpt, the cinematic cards and credits, and the rest under "Mais opções"), a version of the
+anchors (the newest by default, or the written tempo), and the project's art behind the
+cinematic style. "Ver prévia" makes one frame (a job on the fast queue, a PNG); "Fazer o vídeo"
+queues the render on its own queue, `render`, served by its own worker
+(`python -m app.worker render`), so a video of several minutes never holds up a sync.
+
+- The options are checked by the core (`RenderOptions.from_dict`), plus limits of the server
+  (4K at most, 60 fps, 30 s cards...). `background`, `jobs` and `auto_sync` are the server's:
+  the art is the project's, frame processes come from `S2V_RENDER_PROCESSES` (0: the cores, at
+  most 4).
+- Each video is a `render` row (number, options, anchors version, the files it was made from)
+  and an MP4 in the storage under `projects/{id}/renders/`. One at a time per project.
+- Progress follows the frames over SSE. Cancel is cooperative: the render looks at its job's row
+  every second, stops between frames, kills ffmpeg and removes the unfinished file (killing the
+  process would leave both behind). Deleting the project or the video stops it the same way.
+- Played in the page from the storage (`/api/.../renders/{n}/video` redirects to a pre-signed
+  URL) and downloaded as `<title> <n>.mp4`. Time limit `S2V_RENDER_TIMEOUT`, 1 h.
+
 ## API
 
 All under `/api`, JSON, authenticated by the session cookie (`/docs` has the full schema).
@@ -147,6 +169,11 @@ GET    /projects/{id}/editor        the editor's data (?version=); 409 `prepare`
 POST   /projects/{id}/editor/prepare            make the editor's files of older uploads
 GET    /projects/{id}/editor/files/{asset}/score|peaks   pages + score map, waveform (cached)
 GET    /projects/{id}/editor/audio/{asset}      redirect to the recording in the storage
+POST   /projects/{id}/previews      one frame (202, a job); GET /projects/{id}/previews/{job}
+POST   /projects/{id}/renders       queue a video (202), or get the one being made (200)
+GET    /projects/{id}/renders       videos, newest first;  GET /projects/{id}/renders/{n}
+GET    /projects/{id}/renders/{n}/video | /download   redirect to the MP4 (inline | attachment)
+DELETE /projects/{id}/renders/{n}   stops it if needed and removes the file
 ```
 
 ## Settings

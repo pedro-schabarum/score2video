@@ -28,7 +28,7 @@ from app.models import (
     SyncRun,
     User,
 )
-from app.queue import FAST, publish
+from app.queue import FAST, RENDER, publish
 from app.services import projects as projects_svc
 
 log = logging.getLogger(__name__)
@@ -36,15 +36,29 @@ log = logging.getLogger(__name__)
 TASKS = {
     JobKind.validate: "app.jobs.tasks.validate_asset",
     JobKind.sync: "app.jobs.tasks.run_sync",
+    JobKind.preview: "app.jobs.tasks.run_preview",
+    JobKind.render: "app.jobs.tasks.run_render",
 }
+# A render stops itself between frames when its row says canceled (it removes the unfinished
+# video and stops ffmpeg); killing its process would leave both behind.
+COOPERATIVE = frozenset({JobKind.render})
 
 
 def _timeout(settings: Settings, kind: JobKind) -> int:
-    return {JobKind.validate: settings.validate_timeout, JobKind.sync: settings.sync_timeout}[kind]
+    return {
+        JobKind.validate: settings.validate_timeout,
+        JobKind.sync: settings.sync_timeout,
+        JobKind.preview: settings.preview_timeout,
+        JobKind.render: settings.render_timeout,
+    }[kind]
+
+
+def queue_of(kind: JobKind) -> str:
+    return RENDER if kind == JobKind.render else FAST
 
 
 def _enqueue(conn: redis.Redis, settings: Settings, job: Job) -> None:
-    Queue(FAST, connection=conn).enqueue_call(
+    Queue(queue_of(job.kind), connection=conn).enqueue_call(
         TASKS[job.kind],
         args=(str(job.id),),
         timeout=_timeout(settings, job.kind),
@@ -139,14 +153,17 @@ async def list_jobs(
     return list((await db.scalars(q)).all())
 
 
-def _stop(conn: redis.Redis, job_id: str) -> None:
-    """Takes the job out of the queue, or kills the process running it."""
+def _stop(conn: redis.Redis, job_id: str, kill: bool = True) -> None:
+    """Takes the job out of the queue, or kills the process running it (unless `kill` is
+    false: a cooperative job sees its row and stops by itself)."""
     try:
         rq_job = RQJob.fetch(job_id, connection=conn)
     except NoSuchJobError:
         return
     if rq_job.get_status() in ("queued", "deferred", "scheduled"):
         rq_job.cancel()
+        return
+    if not kill:
         return
     try:
         send_stop_job_command(conn, job_id)
@@ -161,7 +178,7 @@ async def cancel(db: AsyncSession, conn: redis.Redis, user: User, job_id: uuid.U
     job.status, job.finished_at = JobStatus.canceled, datetime.now(UTC)
     await db.commit()
     try:
-        await run_in_threadpool(_stop, conn, str(job.id))
+        await run_in_threadpool(_stop, conn, str(job.id), job.kind not in COOPERATIVE)
     except redis.RedisError as e:  # the row says canceled: the worker will not write over it
         log.warning("could not stop job %s: %s", job.id, e)
     await db.refresh(job)
@@ -174,12 +191,14 @@ async def cancel(db: AsyncSession, conn: redis.Redis, user: User, job_id: uuid.U
 
 async def stop_project_jobs(db: AsyncSession, conn: redis.Redis, project_id: uuid.UUID) -> None:
     """Before a project is deleted: nothing should keep working on it."""
-    ids = (
-        await db.scalars(select(Job.id).where(Job.project_id == project_id, Job.status.in_(LIVE)))
+    rows = (
+        await db.execute(
+            select(Job.id, Job.kind).where(Job.project_id == project_id, Job.status.in_(LIVE))
+        )
     ).all()
-    for job_id in ids:
-        try:
-            await run_in_threadpool(_stop, conn, str(job_id))
+    for job_id, kind in rows:
+        try:  # a render notices its row is gone and stops by itself, cleaning up
+            await run_in_threadpool(_stop, conn, str(job_id), kind not in COOPERATIVE)
         except redis.RedisError as e:
             log.warning("could not stop job %s: %s", job_id, e)
 

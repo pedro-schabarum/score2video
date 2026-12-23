@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     max_art_megapixels: float = 50
     validate_timeout: int = 60  # seconds a job may run before RQ stops it
     sync_timeout: int = 300
+    preview_timeout: int = 120
+    render_timeout: int = 60 * 60  # a 20-minute piece in 1080p takes ~20 min with one process
+    render_processes: int = 0  # frame processes per render (0: the cores, at most 4)
     # How long RQ keeps a finished job in Redis; the job row in the database stays.
     job_result_ttl: int = 60 * 60 * 24
     sse_keepalive: float = 15  # seconds of silence before the stream rereads the job row

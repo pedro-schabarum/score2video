@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import app
 from app.api.editor import router as editor_router
 from app.api.jobs import router as jobs_router
+from app.api.renders import router as renders_router
 from app.auth import UserRead, backend, current_user, fastapi_users
 from app.config import Settings
 from app.db import get_session
@@ -178,3 +179,4 @@ async def download_asset(
 router.include_router(projects)
 router.include_router(jobs_router)
 router.include_router(editor_router)
+router.include_router(renders_router)

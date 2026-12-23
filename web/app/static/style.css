@@ -77,3 +77,28 @@ a.button {
   display: inline-block; background: var(--accent); color: #1a1408; border-radius: 6px;
   padding: 0.5rem 1rem; font-weight: 600; text-decoration: none;
 }
+.render-form .grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.7rem 1rem;
+}
+.render-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.88rem; color: var(--muted); }
+.render-form label.check { flex-direction: row; align-items: center; gap: 0.5rem; }
+.render-form label.wide { margin-top: 0.7rem; }
+.render-form select, .render-form textarea {
+  background: var(--bg); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 0.4rem 0.5rem; font: inherit;
+}
+.render-form fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 1rem 0 0; padding: 0.6rem 0.9rem 0.9rem; }
+.render-form fieldset[disabled] { opacity: 0.45; }
+.render-form legend { color: var(--muted); font-size: 0.85rem; padding: 0 0.3rem; }
+.render-form details { margin-top: 1rem; }
+.render-form summary { cursor: pointer; color: var(--accent); margin-bottom: 0.6rem; }
+.render-form .actions { margin-top: 1rem; }
+.render-form .actions label { flex-direction: row; align-items: center; gap: 0.4rem; }
+.render-form input.short { width: 5rem; flex: none; }
+.render-form .sep { flex: 1; }
+.job-live { margin-top: 0.4rem; }
+#preview img, #player video { width: 100%; border-radius: 8px; display: block; background: #000; }
+#player { margin-bottom: 1rem; }
+td.actions { white-space: nowrap; }
+tr.notes td { font-size: 0.8rem; padding-top: 0; }
+main:has(.render-form) { max-width: 1100px; }

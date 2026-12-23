@@ -75,7 +75,14 @@
   </table>
   {% endif %}
 </section>
-<p class="muted">O render pelo navegador chega na próxima etapa.</p>
+<section class="card">
+  <h2>Vídeo</h2>
+  <p class="muted">Prévia e vídeo com as âncoras escolhidas (o <code>render</code> da linha de comando).</p>
+  <p class="row">
+    {% if can_sync %}<a class="button" href="/projects/{{ project.id }}/render">Fazer o vídeo</a>{% else %}<span class="muted">{{ sync_blocker }}</span>{% endif %}
+    {% if render_count %}<span class="muted">{{ render_count }} vídeo{{ "s" if render_count > 1 }} feito{{ "s" if render_count > 1 }} · <a href="/projects/{{ project.id }}/render">ver</a></span>{% endif %}
+  </p>
+</section>
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', path='vendor/htmx-2.0.11.min.js') }}"></script>

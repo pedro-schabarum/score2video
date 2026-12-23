@@ -130,6 +130,22 @@ class Storage:
     def put_bytes(self, key: str, data: bytes, content_type: str) -> None:
         self._client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
 
+    def upload_file(self, key: str, path: Path, content_type: str) -> None:
+        """A big file (a video), in parts when it needs them."""
+        self._client.upload_file(
+            str(path), self.bucket, key, ExtraArgs={"ContentType": content_type}
+        )
+
+    def delete_others(self, prefix: str, keep: str) -> None:
+        """Every object under `prefix` but `keep` (older previews)."""
+        paginator = self._client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            keys = [o["Key"] for o in page.get("Contents", []) if o["Key"] != keep]
+            if keys:
+                self._client.delete_objects(
+                    Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys]}
+                )
+
     def delete_sync(self, *keys: str) -> None:
         if keys:
             self._client.delete_objects(

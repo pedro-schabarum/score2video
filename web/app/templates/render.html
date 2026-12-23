@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Vídeo · {{ project.title }} · score2video{% endblock %}
+{% block content %}
+<p><a href="/projects/{{ project.id }}">← {{ project.title }}</a></p>
+<h1>Vídeo</h1>
+{% if blocker %}
+<p class="error">{{ blocker }}</p>
+{% endif %}
+<form id="render-form" class="card render-form" data-project="{{ project.id }}" data-duration="{{ duration }}">
+  <div class="grid">
+    <label>Âncoras
+      <select name="anchors">
+        {% for a in anchor_sets %}
+        <option value="{{ a.version }}">v{{ a.version }} · {{ "automática" if a.origin.value == "auto" else "manual" }}{% if loop.first %} (mais nova){% endif %}</option>
+        {% endfor %}
+        <option value="written">tempo escrito (sem âncoras)</option>
+      </select>
+    </label>
+    <label>Estilo
+      <select name="style">
+        <option value="cinematic">cinematográfico</option>
+        <option value="plain">simples</option>
+      </select>
+    </label>
+    <label>Disposição
+      <select name="layout">
+        <option value="pages">páginas</option>
+        <option value="scroll">rolagem</option>
+        <option value="slide">fita parada</option>
+        <option value="stack">pilha (vertical, só cinematográfico)</option>
+      </select>
+    </label>
+    <label>Formato
+      <select name="size">
+        <option value="1920x1080">1920×1080 (horizontal)</option>
+        <option value="1280x720">1280×720</option>
+        <option value="1080x1920">1080×1920 (vertical: Reels, Shorts)</option>
+        <option value="3840x2160">3840×2160 (4K, demora)</option>
+      </select>
+    </label>
+    <label>Trecho: de <input name="start" placeholder="0:00" inputmode="decimal"></label>
+    <label>até <input name="end" placeholder="fim" inputmode="decimal"></label>
+  </div>
+
+  <fieldset class="cine">
+    <legend>Cinematográfico</legend>
+    <div class="grid">
+      <label>Título <input name="title" value="{{ project.title }}"></label>
+      <label>Subtítulo <input name="subtitle" value="{{ project.subtitle }}"></label>
+      <label>Autor <input name="author" value="{{ project.author }}"></label>
+      <label class="check"><input type="checkbox" name="use_art"{% if has_art %} checked{% else %} disabled title="Envie uma arte na página do projeto"{% endif %}> arte do projeto ao fundo</label>
+      <label>Revelação
+        <select name="reveal"><option value="wipe">varrendo</option><option value="pop">de uma vez</option></select>
+      </label>
+      <label>Brilho <input name="glow" type="number" step="0.1" min="0" max="3" value="1"></label>
+      <label>Antecipação (s) <input name="ahead" type="number" step="0.5" min="0" max="10" placeholder="padrão"></label>
+      <label>Abertura (s) <input name="intro" type="number" step="0.5" min="0" max="30" value="0"></label>
+      <label>Fechamento (s) <input name="outro" type="number" step="0.5" min="0" max="30" value="0"></label>
+    </div>
+    <label class="wide">Créditos no fechamento (uma linha cada)
+      <textarea name="credits" rows="2"></textarea>
+    </label>
+  </fieldset>
+
+  <details>
+    <summary>Mais opções</summary>
+    <div class="grid">
+      <label>Quadros por segundo
+        <select name="fps"><option>30</option><option>60</option><option>24</option></select>
+      </label>
+      <label>Tema (simples)
+        <select name="theme"><option value="light">claro</option><option value="dark">escuro</option></select>
+      </label>
+      <label>Cor de destaque <input name="accent" placeholder="padrão, ex.: #d6a756"></label>
+      <label>Escala da partitura (%) <input name="scale" type="number" min="20" max="300" placeholder="automática"></label>
+      <label>Sistemas por tela <input name="systems_per_page" type="number" min="1" max="8" placeholder="automático"></label>
+      <label class="check"><input type="checkbox" name="auto_layout"> escolher escala e sistemas sozinho</label>
+      <label>Qualidade (crf, menor = melhor) <input name="crf" type="number" min="10" max="40" value="20"></label>
+      <label>Atraso sem âncoras (s) <input name="offset" type="number" step="0.1" value="0"></label>
+    </div>
+  </details>
+
+  <div class="row actions">
+    <label>Prévia em <input name="at" placeholder="0:30" class="short"></label>
+    <button type="button" id="preview-btn" class="ghost"{% if blocker %} disabled{% endif %}>Ver prévia</button>
+    <span class="sep"></span>
+    <button type="submit" id="render-btn"{% if blocker %} disabled{% endif %}>Fazer o vídeo</button>
+  </div>
+  <p id="render-status" class="status" aria-live="polite"></p>
+  <div id="render-job" class="job-live" hidden>
+    <progress max="1" value="0"></progress>
+    <div class="row"><span class="stage muted"></span><button type="button" class="link" id="cancel-btn">Cancelar</button></div>
+  </div>
+</form>
+
+<section id="preview" class="card" hidden>
+  <h2>Prévia</h2>
+  <img alt="Prévia de um quadro do vídeo">
+</section>
+
+<section class="card">
+  <h2>Vídeos</h2>
+  <div id="player" hidden><video controls preload="metadata"></video></div>
+  {% include "partials/renders.html" %}
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='render.js') }}"></script>{% endblock %}
