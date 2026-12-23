@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-23)
 
+The orchestral reduction (`score2video reduce`), built from the composer's review of Yule and
+the Cantiga do Mago, and a faster, leaner, better measured sync.
+
+- `reduce`: part names that MuseScore escapes twice ("Horn 1 &amp;amp; 3") are read plain.
 - `sync`: long pieces align their chroma in two passes, a coarse one on 0.5 s blocks and the fine
   one within 8 s of it, so memory grows with the length instead of its square (20 minutes: 76 MB
   instead of 2.3 GB a matrix). Used above 60 million cells; forced on every piece it gives the
