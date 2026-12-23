@@ -3,6 +3,7 @@ summarise errors. Not part of the package; see eval/README.md."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from dataclasses import dataclass
@@ -10,7 +11,22 @@ from pathlib import Path
 
 import numpy as np
 
+from score2video import autosync
 from score2video.autosync import SR, decode_mono, suggest_anchors
+
+if os.environ.get("S2V_TWO_PASS") == "1":  # the two-pass chroma DTW on every piece, to test it
+    autosync.BANDED_CELLS = 0
+# S2V_SET="FINAL_COUNT=1,FINAL_QUIET=1.5": try other values of the sync's constants
+for item in filter(None, os.environ.get("S2V_SET", "").split(",")):
+    name, _, value = item.partition("=")
+    old = getattr(autosync, name.strip())
+    setattr(
+        autosync,
+        name.strip(),
+        type(old)(float(value))
+        if not isinstance(old, bool)
+        else value.strip() not in ("0", "", "false"),
+    )
 from score2video.score import load_score
 from score2video.sync import _attack_times, build_warp
 

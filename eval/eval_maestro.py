@@ -7,10 +7,9 @@ scored with the beat annotations of the ASAP dataset.
 ASAP_DIR: a clone of github.com/CPJKU/asap-dataset. CACHE: where the audio goes; only the
 recordings used are read out of the 108 GB MAESTRO zip (remote, with `remotezip`).
 
-The answer key: ASAP's performance beats, paired with the score's beats one measure at a time
-(beat j of n in measure m sits at m's start + j/n of its length in Verovio's timemap). Only beats
-that fall on an attack of the score count. Pieces whose measures and downbeats do not pair up
-(repeats played differently from Verovio's expansion) are skipped.
+The answer key: ASAP's note alignment, which pairs the MusicXML's note ids with the performance's
+notes. Verovio keeps those ids, so each attack of the score gets the time its notes were played
+(a chord: their median). Pieces whose performance repeats what Verovio plays once are skipped.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ from common import cut_audio, run_sync, summary
 MAESTRO_ZIP = (
     "https://storage.googleapis.com/magentadata/datasets/maestro/v3.0.0/maestro-v3.0.0.zip"
 )
-DIRECT_MIN = 0.9  # share of ASAP score beats on Verovio attacks to pair them directly
 LEAD = 0.5  # ASAP's cut MIDI starts this long before the first note when the row has a start
 
 
@@ -63,67 +61,50 @@ def fetch(member: str, cache: Path) -> Path:
     return dst
 
 
-def beats(path: Path) -> list[list[float]]:
-    """Performance beat times grouped by measure (a new group at each downbeat)."""
-    groups: list[list[float]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        parts = line.strip().split("\t")
-        if len(parts) < 3:
-            continue
-        t, label = float(parts[0]), parts[2].split(",")[0]
-        if label == "db" or not groups:
-            groups.append([])
-        groups[-1].append(t)
-    return groups
-
-
 def evaluate(asap: Path, cache: Path, key: str, r: dict) -> dict:
     wav = fetch(r["maestro_audio_performance"].replace("{maestro}/", ""), cache)
     start = float(r["start"]) - LEAD if r["start"] else 0.0
-    end = float(r["end"]) + 1.0 if r["end"] else None
-    name = key.replace("/", "_").replace(".txt", ".wav")
+    # ASAP's end is where the piece's notes end; past it a MAESTRO file may go on with the next
+    # piece, whose first note would pass for the final chord
+    end = float(r["end"]) if r["end"] else None
+    name = key.replace("/", "_").replace(".txt", "_v2.wav")
     audio = cut_audio(wav, cache / "cut" / name, max(start, 0.0), end)
 
     run = run_sync(asap / r["xml_score"], audio)
     score = run.score
-    starts = [e.t for e in score.events if e.measure_id]
-    ends = starts[1:] + [score.duration]
-    groups = beats(asap / key)
-    if len(groups) == len(starts) + 1 and len(groups[-1]) == 1:
-        groups = groups[:-1]  # a closing downbeat after the last measure
     out = {
         "piece": key,
-        "method": run.result.method if hasattr(run.result, "method") else "",
+        "method": run.result.method,
         "matched": f"{run.result.matched}/{run.result.total}",
         "seconds": round(run.seconds, 1),
     }
-    attacks = run.attacks()
-    score_t, perf_t = [], []
-    if len(groups) == len(starts):  # measure by measure
-        out["key"] = "measures"
-        for (a, b), group in zip(zip(starts, ends), groups):
-            for j, t in enumerate(group):
-                s = a + j * (b - a) / len(group)
-                if len(attacks) and np.min(np.abs(attacks - s)) < 0.002:
-                    score_t.append(s)
-                    perf_t.append(t)
-    else:
-        # ASAP's own score beats, one per performance beat; usable when the score MIDI keeps
-        # the tempo Verovio reads (then its beats fall on Verovio's attacks)
-        sb = [
-            float(x.split("\t")[0])
-            for x in (asap / r["midi_score_annotations"]).read_text(encoding="utf-8").splitlines()
-            if x.strip()
-        ]
-        pb = [t for g in beats(asap / key) for t in g]  # all of them, closing downbeat too
-        on = [len(attacks) and np.min(np.abs(attacks - s)) < 0.002 for s in sb]
-        if len(sb) != len(pb) or np.mean(on) < DIRECT_MIN:
-            return out | {"skipped": f"{len(groups)} beat groups, {len(starts)} measures"}
-        out["key"] = "beats"
-        for s, t, ok in zip(sb, pb, on):
-            if ok:
-                score_t.append(s)
-                perf_t.append(t)
+    # score time of each note id, in Verovio's playback order (a repeat lists a note twice)
+    when: dict[str, list[float]] = {}
+    for e in score.events:
+        for nid in e.on:
+            when.setdefault(nid, []).append(e.t)
+    perf = key.replace("_annotations.txt", "_note_alignments/note_alignment.tsv")
+    by_time: dict[float, list[float]] = {}
+    rows_seen = rows_used = 0
+    for line in (asap / perf).read_text(encoding="utf-8").splitlines()[1:]:
+        cols = line.split("\t")
+        if len(cols) < 6 or not cols[0] or not cols[5]:
+            continue
+        rows_seen += 1
+        nid, _, nth = cols[0].rpartition("-")
+        times = when.get(nid, [])
+        k = int(nth) - 1 if nth.isdigit() else 0
+        if k >= len(times):
+            if k > 0:  # the performance repeats what Verovio plays once: no fair key
+                return out | {"skipped": "repeats played differently"}
+            continue
+        by_time.setdefault(times[k], []).append(float(cols[5]))
+        rows_used += 1
+    if rows_used < 0.5 * max(rows_seen, 1):
+        return out | {"skipped": f"only {rows_used}/{rows_seen} aligned notes found in the score"}
+    out["key"] = "notes"
+    score_t = sorted(by_time)
+    perf_t = [float(np.median(by_time[t])) for t in score_t]  # a chord: its notes' median
     err = np.array([run.warp.to_audio(s) for s in score_t]) - np.array(perf_t)
     out |= summary(err)
     if len(err):
@@ -174,7 +155,7 @@ def main() -> None:
             f"\n{len(ok)} pieces ({len(results) - len(ok)} skipped): median of medians "
             f"{np.median(med):.1f} ms, mean of medians {np.mean(med):.1f} ms, "
             f"pieces with median <= 25 ms: {sum(m <= 25 for m in med)}, "
-            f"beats < 100 ms: {np.average([r['under100'] for r in ok], weights=[r['n'] for r in ok]):.1%}, "
+            f"attacks < 100 ms: {np.average([r['under100'] for r in ok], weights=[r['n'] for r in ok]):.1%}, "
             f"first attack <= 50 ms: {sum(abs(r['first_ms']) <= 50 for r in ok)}, "
             f"last attack <= 50 ms: {sum(abs(r['last_ms']) <= 50 for r in ok)}, "
             f"mean sync time {np.mean([r['seconds'] for r in ok]):.1f} s"

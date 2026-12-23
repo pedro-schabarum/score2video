@@ -18,13 +18,17 @@ python eval/eval_maestro.py asap-dataset cache --out maestro.tsv
 
 40 performances (one per piece, chosen with `--pick 40 --seed 7` and fixed in
 `maestro_sample.txt`) of MAESTRO v3: a piano recorded in a hall, with pedal. Only those recordings
-are read out of the 108 GB zip. The answer key is ASAP's performance beats, paired with the score
-measure by measure; only beats on an attack count. Pieces whose repeats do not pair with
-Verovio's measures are skipped: the beats are paired measure by measure when the counts agree,
-or directly with ASAP's score beats when those fall on Verovio's attacks (the same tempo).
+are read out of the 108 GB zip, and each is cut where ASAP says the piece ends (a MAESTRO file can
+go on with the next piece). The answer key is ASAP's note alignment: it pairs the MusicXML's note
+ids with the performance's notes, and Verovio keeps those ids, so every attack of the score gets
+the time it was played (a chord: its notes' median). Pieces whose performance repeats what
+Verovio plays once are skipped.
 
-Per piece: median and p90 error, share of beats under 100 / 200 ms, error of the first and last
-beat (the opening and the final chord), method (`onsets` or `chroma`) and sync time.
+Per piece: median and p90 error, share of attacks under 100 / 200 ms, error of the first and last
+attack (the opening and the final chord), method (`onsets` or `chroma`) and sync time.
+
+`S2V_TWO_PASS=1` forces the two-pass chroma DTW on every piece (normally only long pieces use it),
+to check it gives the same results.
 
 ## Winds and strings: Bach10
 
@@ -49,7 +53,19 @@ PYTHONPATH=/tmp/before/src python eval/eval_maestro.py asap-dataset cache --out 
 
 | Date | Commit | MAESTRO (40) | Bach10 (1957 notes) |
 |---|---|---|---|
-| 2026-12-22 | `9f8ce10` | 29 scored (11 skipped): median of medians 16.1 ms, 20 pieces <= 25 ms, 76% of beats < 100 ms; first beat <= 50 ms in 25, last in 17; sync 8 s a piece | median 62.8 ms, p90 394.5 ms, < 200 ms 76% |
+| 2026-12-22 | `9f8ce10` | (beat key, superseded) 29 scored: median of medians 16.1 ms, 76% of beats < 100 ms | median 62.8 ms, p90 394.5 ms, < 200 ms 76% |
+| 2026-12-23 | `feat/passos-claude` | note key, 32 scored (8 skipped: repeats, 1 sync failure): median of medians 17.4 ms, 18 pieces <= 25 ms, 71% of attacks < 100 ms; first attack <= 50 ms in 27, last in 23; sync 8 s a piece | median 63.1 ms, p90 394.5 ms, < 200 ms 76% |
+
+The beat key (ASAP's beats spread evenly over each measure) misplaced the beats of a last
+measure annotated only up to the final chord, and of pickups; the note key replaced it. Two
+changes measured with it, each alone:
+
+- Two-pass chroma DTW forced on every piece: identical to the full matrix on all 32 MAESTRO
+  pieces and the 10 Bach10 chorales (with a band of 8 s; 4 s changed two MAESTRO pieces).
+- A final chord must be heard (5% of the music's level): only Chopin op. 10 no. 10 changes, its
+  last attack from +6.25 s (a faint sound in the silence after the end) to -7 ms. Tried and
+  dropped: checking the chord against the number of attacks left (fixed one piece, broke three)
+  and skipping candidates after a stretch of near-silence (changed nothing).
 
 The quiet-opening fix (`9f8ce10`) against the commit before it (`34830bb`): no piece changed,
 in either set; it only acts when chroma hears the music start more than 2 s before the onsets
