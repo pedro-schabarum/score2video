@@ -339,6 +339,28 @@ def _beam(written: list[tuple[Fraction, Fraction, str, list[ET.Element]]], span:
                 el.insert(where + j, beam)
 
 
+def _marks(meas: ET.Element, marks: list[tuple[Fraction, str, str]], staff: int | None) -> None:
+    """Dynamics, hairpins and expression words under the part's first staff, each placed at its
+    position in the measure (written before the measure's notes, with an offset)."""
+    for at, kind, value in marks:
+        d = _sub(meas, "direction", placement="below")
+        dt = _sub(d, "direction-type")
+        if kind == "dynamic":
+            dyn = _sub(dt, "dynamics")
+            if value.isalpha() and set(value) <= set("pmfsrzn"):
+                _sub(dyn, value)
+            else:
+                _sub(dyn, "other-dynamics", value)
+        elif kind == "wedge":
+            _sub(dt, "wedge", type=value, number=1)
+        else:
+            _sub(dt, "words", value, font_style="italic")
+        if at:
+            _sub(d, "offset", int(at * DIVISIONS))
+        if staff:
+            _sub(d, "staff", staff)
+
+
 def _attributes(meas, fifths, time, clefs, staves=None):
     attr = _sub(meas, "attributes")
     _sub(attr, "divisions", DIVISIONS)
@@ -412,6 +434,7 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
         if rm.label:
             d = _sub(mm, "direction", placement="above")
             _sub(_sub(d, "direction-type"), "words", rm.label, font_style="italic")
+        _marks(mm, rm.marks.get(0, []), None)
         if mel_8va[i] and (first or not mel_8va[i - 1]):
             _octave_shift(mm, "down", None)
         _write_voice(
@@ -444,6 +467,7 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
                     _sub(c, "sign", sign)
                     _sub(c, "line", line)
             piano_clefs[p] = clefs
+            _marks(pm, rm.marks.get(p + 1, []), 1)
             if p == 0 and top_8va[i] and (first or not top_8va[i - 1]):
                 _octave_shift(pm, "down", 1)
             for k, voices in enumerate(rm.staves[lo:hi]):

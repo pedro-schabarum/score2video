@@ -130,6 +130,9 @@ class ReducedMeasure:
     mode: str = MELODY
     clefs: tuple[str, ...] = CLEFS[MELODY]
     layout: str | None = None  # blocks: "two" systems, "three" staves in one, or "one" piano
+    # dynamics, hairpins and expression words of each written part (0 melody, 1 piano A,
+    # 2 piano B, 3 tutti, 4+ harp/piano): (onset in the measure, kind, value)
+    marks: dict[int, list[tuple[Fraction, str, str]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -632,7 +635,65 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
         else:
             rm.melody_clef = nxt
     _fix_ties(measures)
+    _place_marks(fs, measures, len(grand))
     return Reduction(fs, measures, melody, warnings, [abbreviation(fs.part(g).name) for g in grand])
+
+
+def _staff_parts(n_grand: int) -> list[int]:
+    """The written part (1 piano A, 2 piano B, 3 tutti, 4+ harp/piano) of each reduction staff."""
+    return [1, 1, 2, 2, 3, 3, 3] + [4 + k for k in range(n_grand) for _ in range(2)]
+
+
+def _place_marks(fs: FullScore, measures: list[ReducedMeasure], n_grand: int) -> None:
+    """Dynamics for each written part, taken from the instrument with most notes in it in that
+    measure (the melody's from the instrument playing it), so a mark the whole orchestra shares
+    is written once. A dynamic already in force is not repeated, and hairpins always close."""
+    by_measure: dict[int, list] = defaultdict(list)
+    for mk in fs.marks:
+        by_measure[mk.measure].append(mk)
+    owner = _staff_parts(n_grand)
+    last: dict[int, str] = {}
+    open_wedge: dict[int, bool] = defaultdict(bool)
+    for i, (m, rm) in enumerate(zip(fs.measures, measures)):
+        count: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for n in (n for ev in rm.melody for n in ev.notes):
+            count[0][n.part] += 1
+        for k, voices in enumerate(rm.staves):
+            for n in (n for v in voices for ev in v for n in ev.notes):
+                count[owner[k]][n.part] += 1
+        written = sorted({0, *owner})
+        for p in written:
+            out: list[tuple[Fraction, str, str]] = []
+            if not count[p]:
+                if open_wedge[p]:  # the part stops: its hairpin ends with it
+                    out.append((Fraction(0), "wedge", "stop"))
+                    open_wedge[p] = False
+                if out:
+                    rm.marks[p] = out
+                continue
+            marked = defaultdict(int)
+            for mk in by_measure[i]:
+                marked[mk.part] += 1
+            # most notes; on a tie, the one that writes most marks here
+            source = max(count[p], key=lambda part: (count[p][part], marked[part], part))
+            for mk in by_measure[i]:
+                if mk.part != source:
+                    continue
+                at = mk.onset - m.start
+                if mk.kind == "dynamic":
+                    if last.get(p) == mk.value:
+                        continue
+                    last[p] = mk.value
+                elif mk.kind == "wedge":
+                    if (mk.value == "stop") != open_wedge[p]:
+                        continue  # a start while one is open, or a stop with none open
+                    open_wedge[p] = mk.value != "stop"
+                out.append((at, mk.kind, mk.value))
+            if out:
+                rm.marks[p] = out
+    for p, is_open in open_wedge.items():
+        if is_open and measures:
+            measures[-1].marks.setdefault(p, []).append((fs.measures[-1].length, "wedge", "stop"))
 
 
 def _melody_clefs(fs: FullScore, melody: list[Guess], mel_segs: list[list[_Seg]]) -> list[str]:

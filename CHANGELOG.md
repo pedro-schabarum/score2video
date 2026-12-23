@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `reduce`: dynamics, hairpins and expression words (cresc., dim., morendo...) are kept, under
+  each written part's first staff and at their place in the measure. Each part takes them from
+  the instrument with most notes in it there (the melody from the one playing it), so a marking
+  the whole orchestra shares is written once; a dynamic already in force is not repeated and a
+  hairpin always closes. Only tempo words stay above the top staff.
 - `reduce`: not every passage has a tune. Where a group plays in one rhythm (a chorale, a tutti)
   nobody is the melody: the lines split by register into two piano systems. In the climax, with
   several families in several rhythms, the reduction becomes an expanded piano of four staves by

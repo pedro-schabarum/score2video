@@ -413,3 +413,39 @@ def test_a_reduction_in_the_video_has_one_system_per_screen(tmp_path):
     score = load_score(mei, systems_per_page=1)
     assert all(len(parse_page(svg).systems) == 1 for svg in score.pages)
     assert len(score.measure_ids) == 12
+
+
+def test_dynamics_are_written_once_per_part(tmp_path):
+    from score2video.orchestra import Mark
+
+    notes = [_n("P1", m, b, 1, 79 - b) for m in range(2) for b in range(4)]
+    notes += [_n(p, m, 0, 4, pitch) for m in range(2) for p, pitch in (("P2", 67), ("P3", 60))]
+    fs = _score(notes, 2)
+    fs.marks = [
+        Mark("P1", F(0), "dynamic", "mf", 0),  # the tune
+        Mark("P2", F(0), "dynamic", "p", 0),  # the accompaniment, in both parts
+        Mark("P3", F(0), "dynamic", "p", 0),
+        Mark("P2", F(2), "wedge", "crescendo", 0),
+        Mark("P2", F(4), "dynamic", "p", 1),  # already in force: not repeated
+        Mark("P2", F(6), "wedge", "stop", 1),
+    ]
+    red = reduce_score(fs, _melody(fs))
+    assert red.measures[0].marks[0] == [(F(0), "dynamic", "mf")]
+    assert red.measures[0].marks[1] == [(F(0), "dynamic", "p"), (F(2), "wedge", "crescendo")]
+    assert red.measures[1].marks[1] == [(F(2), "wedge", "stop")]
+    out = tmp_path / "r.musicxml"
+    write_musicxml(red, out)
+    root = ET.parse(out).getroot()
+    assert [d.tag for d in root.iter("dynamics") for d in d] == ["mf", "p"]
+    assert [w.get("type") for w in root.iter("wedge")] == ["crescendo", "stop"]
+
+
+def test_a_hairpin_closes_when_its_part_stops():
+    from score2video.orchestra import Mark
+
+    notes = [_n("P1", m, b, 1, 79 - b) for m in range(2) for b in range(4)]
+    notes += [_n("P2", 0, 0, 4, 67)]  # the accompaniment stops after measure 1
+    fs = _score(notes, 2)
+    fs.marks = [Mark("P2", F(1), "wedge", "diminuendo", 0)]
+    red = reduce_score(fs, _melody(fs))
+    assert red.measures[1].marks[1] == [(F(0), "wedge", "stop")]

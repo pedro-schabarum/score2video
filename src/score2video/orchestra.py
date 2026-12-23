@@ -36,6 +36,33 @@ class Note:
         return self.onset + self.dur
 
 
+EXPRESSION = (
+    "cresc",
+    "dim",
+    "decresc",
+    "morendo",
+    "smorz",
+    "calando",
+    "perdendosi",
+    "subito",
+    "sub.",
+    "dolce",
+    "espr",
+)  # words that belong with an instrument's dynamics, not with the tempo at the top
+
+
+@dataclass
+class Mark:
+    """A dynamic, a hairpin or an expression word, as one part writes it."""
+
+    part: str
+    onset: Fraction  # quarter notes from the start of the piece
+    kind: str  # "dynamic" (value: "f", "pp", "sfz"...), "wedge" ("crescendo", "diminuendo",
+    # "stop") or "words" ("cresc.", "dim."...)
+    value: str
+    measure: int = 0
+
+
 @dataclass
 class Measure:
     number: str  # as printed in the score
@@ -62,6 +89,7 @@ class FullScore:
     measures: list[Measure]
     notes: list[Note]
     fermatas: set[Fraction] = field(default_factory=set)  # onsets of notes/rests with a fermata
+    marks: list[Mark] = field(default_factory=list)  # dynamics, hairpins, expression words
 
     def part(self, pid: str) -> Part:
         return next(p for p in self.parts if p.id == pid)
@@ -115,6 +143,7 @@ def load_full_score(path: str | Path) -> FullScore:
     lengths = [Fraction(0)] * len(measures)
     notes: list[Note] = []
     fermatas: set[tuple[int, Fraction]] = set()
+    marks: list[Mark] = []
     for part, el in zip(parts, part_els):
         divisions = 1
         chromatic = diatonic = 0
@@ -138,6 +167,17 @@ def load_full_score(path: str | Path) -> FullScore:
                 elif item.tag == "forward":
                     cursor += Fraction(int(item.findtext("duration")), divisions)
                     longest = max(longest, cursor)
+                elif item.tag == "direction" and not part.percussion:
+                    at = cursor + Fraction(int(item.findtext("offset") or 0), divisions)
+                    for dt in item.findall("direction-type"):
+                        for ch in dt:
+                            if ch.tag == "dynamics" and len(ch):
+                                value = "".join(x.tag for x in ch if x.tag != "other-dynamics")
+                                marks.append(Mark(part.id, at, "dynamic", value, mi))
+                            elif ch.tag == "wedge" and ch.get("type") in WEDGES:
+                                marks.append(Mark(part.id, at, "wedge", ch.get("type"), mi))
+                            elif ch.tag == "words" and _expression(ch.text):
+                                marks.append(Mark(part.id, at, "words", ch.text.strip(), mi))
                 elif item.tag == "note":
                     grace = item.find("grace") is not None
                     dur = (
@@ -190,11 +230,22 @@ def load_full_score(path: str | Path) -> FullScore:
         pos += m.length
     for n in notes:
         n.onset += measures[n.measure].start
+    for mk in marks:
+        mk.onset += measures[mk.measure].start
 
     _read_directions(part_els, measures)
     notes.sort(key=lambda n: (n.onset, -n.pitch))
-    marks = {measures[mi].start + at for mi, at in fermatas}
-    return FullScore(parts, measures, notes, marks)
+    held = {measures[mi].start + at for mi, at in fermatas}
+    marks.sort(key=lambda mk: (mk.onset, mk.part))
+    return FullScore(parts, measures, notes, held, marks)
+
+
+WEDGES = ("crescendo", "diminuendo", "stop")
+
+
+def _expression(text: str | None) -> bool:
+    low = (text or "").strip().lower()
+    return bool(low) and any(low.startswith(w) for w in EXPRESSION)
 
 
 def _read_directions(part_els: list[ET.Element], measures: list[Measure]) -> None:
@@ -206,7 +257,7 @@ def _read_directions(part_els: list[ET.Element], measures: list[Measure]) -> Non
                     meas.tempo = float(snd.get("tempo"))
             for w in m.iter("words"):
                 text = (w.text or "").strip()
-                if text and text not in meas.words:
+                if text and not _expression(text) and text not in meas.words:
                     meas.words.append(text)
             if m.find(".//fermata") is not None:
                 meas.fermata = True
