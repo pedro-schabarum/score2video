@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import subprocess
 import wave
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -913,6 +914,71 @@ class SyncResult:
     duration: float = 0.0  # seconds of audio
 
 
+PITCH_REFINE = False  # chroma method: move unheard attacks to where their own pitches rise
+PITCH_WINDOW = 0.3  # seconds either side of the chroma's time searched for that rise
+PITCH_FFT, PITCH_HOP = 4096, 128
+PITCH_SMOOTH = 3  # corrections are the median over this many attacks either side
+
+
+def _rise_time(y: np.ndarray, t: float, pitches: list[int]) -> float | None:
+    """When the energy at the notes' own frequencies (fundamental and octave) rises fastest
+    within `PITCH_WINDOW` of `t`; None when it does not rise."""
+    a = int((t - PITCH_WINDOW) * SR) - PITCH_FFT // 2
+    b = int((t + PITCH_WINDOW) * SR) + PITCH_FFT // 2
+    if a < 0 or b > len(y) or not pitches:
+        return None
+    seg = y[a:b]
+    n = 1 + (len(seg) - PITCH_FFT) // PITCH_HOP
+    frames = np.lib.stride_tricks.as_strided(
+        seg, (n, PITCH_FFT), (seg.strides[0] * PITCH_HOP, seg.strides[0])
+    )
+    mag = np.abs(np.fft.rfft(frames * np.hanning(PITCH_FFT).astype(np.float32), axis=1))
+    freqs = np.fft.rfftfreq(PITCH_FFT, 1 / SR)
+    bins = sorted(
+        {
+            int(np.argmin(np.abs(freqs - h * 440 * 2 ** ((p - 69) / 12))))
+            for p in pitches
+            for h in (1, 2)
+        }
+    )
+    energy = np.log1p(10 * mag[:, bins].sum(axis=1))
+    rise = np.diff(energy)
+    k = int(np.argmax(rise))
+    if rise[k] <= 0:
+        return None
+    centre = (a + PITCH_FFT // 2 + (k + 0.5) * PITCH_HOP) / SR
+    return float(centre)
+
+
+def _refine_by_pitch(path: list[Match], score: Score, y: np.ndarray, onsets: Onsets) -> list[Match]:
+    """Chroma times lag a soft attack under notes still sounding (Yule's harp: ~0.1 s). An
+    attack that no onset confirms moves to where its own pitches rise, by the median correction
+    of its neighbours, so one wrong rise cannot pull it away."""
+    by_time: dict[float, list[int]] = defaultdict(list)
+    for start, _, pitch in score.notes:
+        by_time[round(start, 3)].append(pitch)
+    heard = onsets.times
+    corr = []
+    for p in path:
+        near = len(heard) and np.min(np.abs(heard - p.audio_t)) < 0.08
+        r = None if near else _rise_time(y, p.audio_t, by_time.get(round(p.score_t, 3), []))
+        corr.append(np.nan if r is None else r - p.audio_t)
+    corr = np.array(corr)
+    out = []
+    for k, p in enumerate(path):
+        if np.isnan(corr[k]):
+            out.append(p)
+            continue
+        around = corr[max(k - PITCH_SMOOTH, 0) : k + PITCH_SMOOTH + 1]
+        shift = float(np.nanmedian(around))
+        out.append(Match(p.score_t, p.audio_t + shift, p.index))
+    # keep the order: a move that would cross a neighbour is undone
+    for k in range(1, len(out)):
+        if out[k].audio_t <= out[k - 1].audio_t + MIN_GAP:
+            out[k] = path[k] if path[k].audio_t > out[k - 1].audio_t + MIN_GAP else out[k]
+    return [p for k, p in enumerate(out) if k == 0 or p.audio_t > out[k - 1].audio_t]
+
+
 def suggest_anchors(
     score: Score,
     audio: str | Path | np.ndarray,
@@ -962,7 +1028,9 @@ def suggest_anchors(
             # the chroma path can start in the noise before the music: start on the first note
             first = float(onsets.times[0])
             path = [Match(path[0].score_t, first, 0)] + [p for p in path[1:] if p.audio_t > first]
-        near = [np.min(np.abs(onsets.times - a)) for a in guide] if len(onsets.times) else []
+        if PITCH_REFINE:
+            path = _refine_by_pitch(path, score, y, onsets)
+        near = [np.min(np.abs(onsets.times - p.audio_t)) for p in path] if len(onsets.times) else []
         matched = int(sum(d < 0.08 for d in near))
     if len(path) < 2:
         raise ValueError("could not match the audio to the score (too few onsets found)")
