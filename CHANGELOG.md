@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 (2026-12-23)
+
+- `sync`: when a piece is aligned by chroma (orchestral legato, soft openings), each attack then
+  moves to where the energy of its own notes rises fastest, within 0.3 s, and the corrections are
+  smoothed over 4 attacks either side. Notes that kept lighting up late under sounds still ringing
+  (the harp arpeggios opening Yule) now light up on their attack. Chroma forced on eval/: Bach10
+  median 87.5 to 59.2 ms, MAESTRO median of medians 45.9 to 40.2 ms. Pieces aligned by their
+  attacks don't change.
+
 ## 0.6.0 (2026-12-23)
 
 The orchestral reduction (`score2video reduce`), built from the composer's review of Yule and
