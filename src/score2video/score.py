@@ -67,12 +67,25 @@ def _engrave(
     }
     if strip:  # the whole piece on one long system, for the scrolling layouts
         options["breaks"] = "none"
+    elif _is_reduction(path):
+        # a reduction starts a system where its layout changes (melody, blocks, layers): keep
+        # those breaks, so each system only shows the staves it uses
+        options["breaks"] = "smart"
+        options["breaksSmartSb"] = 0.0
     elif systems_per_page:
         options["systemMaxPerPage"] = systems_per_page
     tk.setOptions(options)
     if not tk.loadFile(str(path)):
         raise ValueError(f"Verovio could not read {path}")
     return tk
+
+
+def _is_reduction(path: str | Path) -> bool:
+    """An MEI written by `score2video reduce` (its staves may hide)."""
+    if Path(path).suffix.lower() != ".mei":
+        return False
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        return 'optimize="true"' in f.read(20000)
 
 
 def _without_running_header(svg: str) -> str:

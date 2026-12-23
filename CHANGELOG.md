@@ -18,6 +18,8 @@
   two groups (an octave or more between its lines), one system of three staves (treble, bass,
   bass) when one group in doublings spans two octaves or more, else one piano. Grace notes are
   kept in every staff, not only on the melody.
+- `render` keeps a reduction's system breaks (its `.mei` from `reduce`), so in the paged layouts
+  each system only shows the staves it uses; other scores still break where the video needs.
 - `reduce`: tuplets are written as tuplets (`time-modification` and brackets) instead of plain
   notes; MusicXML divisions go from 24 to 1680 per quarter, for quintuplets and septuplets.
 - `score2video reduce` (experimental): reduces a full orchestral score to a melody staff, labelled

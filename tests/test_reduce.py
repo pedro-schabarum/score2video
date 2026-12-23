@@ -379,3 +379,21 @@ def test_grace_notes_are_kept_in_every_staff():
         for g in ev.graces
     ]
     assert graces.count(91) == 2
+
+
+def test_render_keeps_the_reductions_system_breaks(tmp_path):
+    import verovio
+
+    from score2video.reduce_xml import write_mei
+    from score2video.score import _engrave
+
+    fs = _chorale(4)
+    notes = [n for n in fs.notes if n.measure < 2 or n.part == "P1"]
+    fs = FullScore(fs.parts, fs.measures, notes)
+    xml, mei = tmp_path / "r.musicxml", tmp_path / "r.mei"
+    write_musicxml(reduce_score(fs, _melody(fs)), xml)
+    write_mei(xml, mei)
+    tk = _engrave(mei, 1920, 1080, 80, None)
+    assert isinstance(tk, verovio.toolkit)
+    assert tk.getOptions()["breaks"] == "smart"
+    assert tk.getOptions()["breaksSmartSb"] == 0.0
