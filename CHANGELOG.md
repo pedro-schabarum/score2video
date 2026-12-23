@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-23)
+
+The core as a Python API, ready for the web app's workers.
 
 - `score2video.api`: the commands as functions for other programs (the coming web app's
   workers). `info`, `sync`, `render`, `preview` and `reduce` take paths and plain options and

@@ -75,8 +75,9 @@ The point of this phase is the backend plumbing around the existing core, not ne
   `DELETE /jobs/{id}`.
 - **Job states**: `queued → running → done | failed | cancelled`, with `progress` (0 to 1),
   timestamps and an error message.
-- **Queue and workers**: start with a Postgres table claimed with `SELECT ... FOR UPDATE SKIP LOCKED`
-  (one fewer moving part than Redis); keep the queue behind an interface so RQ/Redis can replace it.
+- **Queue and workers**: RQ + Redis from the start (one step less when it has to scale). Two
+  queues: `fast` (info, sync) and `render` (one worker, so renders do not fight for the CPU). RQ
+  forks a process per job: each job's memory (Verovio, OpenCV) is freed when it ends.
   The worker calls the same `render` function the CLI uses, reporting progress through a callback.
 - **Storage**: a `Storage` interface with a local-disk implementation first, then S3-compatible
   (MinIO in docker-compose). Uploads and results get an expiry and a cleanup job.
