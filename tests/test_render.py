@@ -127,3 +127,27 @@ def test_default_scale_follows_the_smaller_side_for_vertical_video(monkeypatch, 
     args = ["render", str(EXAMPLE), "--style", "cinematic", "--size", "540x960"]
     assert cli.main([*args, "--preview", "1", "-o", str(tmp_path / "v.png")]) == 0
     assert seen["scale"] == 47  # as for 960x540 (55), a little smaller to fit 3 measures
+
+
+def test_a_key_change_along_the_strip_changes_the_fixed_header(tmp_path):
+    import re
+
+    from score2video.layout import key_changes
+    from score2video.score import load_score
+
+    from .conftest import EXAMPLE
+
+    src = EXAMPLE.read_text(encoding="utf-8")
+    src = re.sub(r"<fifths>-?\d+</fifths>", "<fifths>-3</fifths>", src, count=1)
+    third = [m.start() for m in re.finditer(r"<measure ", src)][2]
+    at = src.index(">", third) + 1
+    src = src[:at] + "<attributes><key><fifths>2</fifths></key></attributes>" + src[at:]
+    path = tmp_path / "k.musicxml"
+    path.write_text(src, encoding="utf-8")
+    strip = load_score(path, strip=True).pages[0]
+    changes = key_changes(strip)
+    assert len(changes) == 1
+    x, variant = changes[0]
+    assert x > 0
+    opening = variant[variant.index('class="keySig"') :][:800]
+    assert opening.count("#E262") == 2 and "#E260" not in opening  # two sharps, no flats

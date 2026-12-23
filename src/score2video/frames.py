@@ -11,7 +11,7 @@ import numpy as np
 import resvg_py
 from PIL import Image, ImageColor, ImageDraw
 
-from .layout import PageLayout, parse_page
+from .layout import PageLayout, key_changes, parse_page
 from .score import Score
 from .viewport import Viewport
 
@@ -126,9 +126,18 @@ class FrameRenderer:
             self._dy.append(dy)
         self.viewport = None
         self._header = 0
+        self._heads: list[tuple[float, Image.Image]] = []  # header image from each strip x on
         if scroll:
             keys = self.timeline.keys
-            self._header = _header_width(score.pages[0], keys[0].x)
+            changes = key_changes(score.pages[0])
+            self._header = max(
+                [_header_width(score.pages[0], keys[0].x)]
+                + [_header_width(v, keys[0].x) for _, v in changes]
+            )
+            if self._header:
+                self._heads = [(0.0, self._pages[0].crop((0, 0, self._header, size[1])))]
+                for x, variant in changes:  # a key that changes along the strip
+                    self._heads.append((x, self._raster_head(variant, palette)))
             self.viewport = Viewport(
                 [k.t for k in keys],
                 [k.x for k in keys],
@@ -169,12 +178,29 @@ class FrameRenderer:
         out.paste(Image.alpha_composite(band, overlay).convert("RGB"), (0, top))
         return out
 
+    def _raster_head(self, svg: str, palette: dict) -> Image.Image:
+        """The header region of a variant of the strip, drawn like the strip itself."""
+        svg = _plain_unicode_glyphs(svg)
+        ink = palette["ink"]
+        svg = svg.replace('color="black"', f'color="{ink}" fill="{ink}"', 1)
+        page = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert("RGBA")
+        bg = ImageColor.getrgb(palette["bg"])
+        canvas = Image.new("RGBA", (self._header, self.size[1]), bg + (255,))
+        canvas.alpha_composite(page.crop((0, 0, self._header, page.height)), (0, self._dy[0]))
+        return canvas.convert("RGB")
+
     def _with_header(self, view: Image.Image, left: int) -> Image.Image:
         """Keep the clef and key signature at the left edge; the music fades out before them."""
         hw, fade_w = self._header, 60
         mix = min(left / fade_w, 1.0)
         out = np.array(view, np.float32)
-        head = np.array(self._pages[0].crop((0, 0, hw, self.size[1])), np.float32)
+        head_img = (
+            self._heads[0][1] if self._heads else self._pages[0].crop((0, 0, hw, self.size[1]))
+        )
+        for x, img in self._heads:  # the key in force: the last change that passed under
+            if x <= left + hw:
+                head_img = img
+        head = np.array(head_img, np.float32)
         zone = min(hw + fade_w, out.shape[1])
         keep = np.clip((np.arange(zone) - hw) / fade_w, 0, 1)[None, :, None]
         lines = head[:, -1:]  # the last column of the header: staff lines only

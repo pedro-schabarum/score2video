@@ -295,3 +295,24 @@ def test_a_run_of_notes_the_detector_misses_does_not_shift_the_rest(score):
     fitted = build_warp(score, anchors=result.anchors)
     err = np.abs([fitted.to_audio(t) - a for t, a in zip(attacks, times)])
     assert err.max() < 0.05
+
+
+def test_two_pass_dtw_finds_the_same_path_as_the_full_one():
+    from score2video.autosync import _dtw, _dtw_two_pass, _row_cost, _unit
+
+    rng = np.random.default_rng(4)
+    n_s = 900  # 45 s of score frames
+    us = _unit(rng.random((n_s, 12)) ** 4)
+    # the recording: the score played with rubato (0.8x to 1.3x), 2 s of silence first
+    rate = np.clip(1 + 0.25 * np.sin(np.arange(n_s) / 60), 0.8, 1.3)
+    pos = np.concatenate([[0], np.cumsum(rate)])[:-1] + 40
+    n_a = int(pos[-1]) + 60
+    src = np.interp(np.arange(n_a), pos, np.arange(n_s)).round().astype(int)
+    ua = _unit(us[np.clip(src, 0, n_s - 1)] + 0.15 * rng.random((n_a, 12)))
+    ua[:40] = 0
+    silent_s = np.zeros(n_s, bool)
+    silent_a = np.linalg.norm(ua, axis=1) < 1e-6
+    full = np.stack(
+        [_row_cost(us, ua, silent_s, silent_a, None, None, i, 0, n_a) for i in range(n_s)]
+    )
+    assert _dtw_two_pass(us, ua, silent_s, silent_a, None, None, 100) == _dtw(full, 100)

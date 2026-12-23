@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Scrolling layouts (`scroll`, `slide`): a key signature that changes along the piece now changes
+  the fixed clef and key at the left edge too, once the change has passed under it (it kept
+  the opening key before). Clef changes still keep the opening clef there.
 - `reduce`: dynamics, hairpins and expression words (cresc., dim., morendo...) are kept, under
   each written part's first staff and at their place in the measure. Each part takes them from
   the instrument with most notes in it there (the melody from the one playing it), so a marking

@@ -29,7 +29,7 @@ import resvg_py
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .frames import Timeline, _plain_unicode_glyphs
-from .layout import PageLayout, parse_page
+from .layout import PageLayout, key_changes, parse_page
 from .score import Score
 from .viewport import Viewport
 
@@ -495,9 +495,24 @@ class CinematicRenderer:
         ]
         self.viewport = None
         self._header = None
+        self._headers: list[
+            tuple[float, np.ndarray]
+        ] = []  # (strip x from which it applies, header)
         if scroll:
             s0 = self.screens[0]
             self._header = self._build_header(score.pages[0], s0, band)
+            if self._header is not None:
+                # a key that changes along the strip: the fixed header changes with it
+                variants = [(0.0, self._header)]
+                for x, svg in key_changes(score.pages[0]):
+                    h = self._build_header(svg, s0, band)
+                    if h is not None:
+                        variants.append((x, h))
+                hw = max(h.shape[1] for _, h in variants)
+                self._headers = [
+                    (x, np.pad(h, ((0, 0), (0, hw - h.shape[1])), mode="edge")) for x, h in variants
+                ]
+                self._header = self._headers[0][1]
             self.viewport = Viewport(
                 s0.key_t,
                 s0.key_x,
@@ -678,6 +693,10 @@ class CinematicRenderer:
                 halos.append((lo - left, garr[:, lo - gx : hi - gx], gt))
         ink, static_a, full_a = s.ink[:, cols], s.static_a[:, cols], s.full_a[:, cols]
         header = self._header
+        if header is not None:  # the key in force: the last change that has passed under it
+            for x, h in self._headers:
+                if x <= left + header.shape[1]:
+                    header = h
         if header is not None and left > 0:
             # the clef and key signature stay at the left edge; the music fades out just
             # before reaching them. `mix` brings this in over the first pixels of scrolling.

@@ -685,6 +685,100 @@ def _dtw(cost: np.ndarray, free_start: int) -> list[tuple[int, int]]:
     return path[::-1]
 
 
+COARSE = 10  # two-pass DTW: frames per block of the coarse pass (0.5 s)
+BAND = 4.0  # seconds either side of the coarse path searched by the fine pass
+BANDED_CELLS = 60_000_000  # full matrix above this many cells (~240 MB a float32 matrix)
+
+
+def _blocks(c: np.ndarray, k: int) -> np.ndarray:
+    """Sum of every `k` frames (the last block may be shorter)."""
+    n = -(-len(c) // k)
+    out = np.zeros((n, c.shape[1]), np.float32)
+    np.add.at(out, np.arange(len(c)) // k, c)
+    return out
+
+
+def _row_cost(us, ua, silent_s, silent_a, os_, oa, i: int, lo: int, hi: int) -> np.ndarray:
+    """One row of the chroma DTW cost (score frame `i` against audio frames lo..hi), the same
+    sum as the full matrix: chroma distance, silence against silence free, onset chroma."""
+    row = us[i] @ ua[lo:hi].T
+    np.subtract(1.0, row, out=row)
+    if silent_s[i]:
+        row[silent_a[lo:hi]] = 0
+    if os_ is not None:
+        row *= 1 - ONSET_WEIGHT
+        a = oa[lo:hi]
+        on = -(a @ os_[i]) + 0.5 * float(os_[i] @ os_[i]) + 0.5 * (a * a).sum(axis=1)
+        row += ONSET_WEIGHT * on
+    return row.astype(np.float32)
+
+
+def _dtw_banded(cost_row, n_s: int, n_a: int, lo: np.ndarray, width: int, free_start: int):
+    """`_dtw` inside a band: row i only sees audio frames lo[i]..lo[i] + width, and each row's
+    cost comes from `cost_row(i, lo, hi)`, so memory grows with the length, not its square."""
+    inf = np.float32(1e9)
+    total = np.full((n_s, width), inf, np.float32)
+    back = np.zeros((n_s, width), np.int8)
+    cols = np.arange(width)
+    first = cost_row(0, lo[0], lo[0] + width)
+    js = lo[0] + cols
+    total[0, js < free_start] = (first + SKIP_FRAME * js)[js < free_start]
+    for i in range(1, n_s):
+        cost = cost_row(i, lo[i], lo[i] + width)
+        js = lo[i] + cols
+        best = np.full(width, inf, np.float32)
+        arg = np.zeros(width, np.int8)
+        for k, (di, dj, w) in enumerate(DTW_STEPS):
+            if i - di < 0:
+                continue
+            src = js - dj - lo[i - di]
+            ok = (src >= 0) & (src < width)
+            prev = np.full(width, inf, np.float32)
+            prev[ok] = total[i - di, src[ok]]
+            cand = prev + w * cost
+            better = cand < best
+            best[better] = cand[better]
+            arg[better] = k
+        total[i], back[i] = best, arg
+    js = lo[-1] + cols
+    k = int(np.argmin(total[-1] + SKIP_FRAME * (n_a - 1 - js)))
+    i, j = n_s - 1, int(js[k])
+    path = [(i, j)]
+    while i > 0:
+        di, dj, _ = DTW_STEPS[back[i, j - lo[i]]]
+        i, j = i - di, j - dj
+        if j < 0 or not 0 <= j - lo[i] < width:
+            break
+        path.append((i, j))
+    return path[::-1]
+
+
+def _dtw_two_pass(us, ua, silent_s, silent_a, os_, oa, free_start: int):
+    """The chroma DTW in two passes: a coarse one on blocks of `COARSE` frames, then the fine
+    one only within `BAND` seconds of it. Memory and time grow with the length of the piece."""
+    n_s, n_a = len(us), len(ua)
+    cs, ca = _unit(_blocks(us, COARSE)), _unit(_blocks(ua, COARSE))
+    coarse = 1.0 - cs @ ca.T
+    coarse[
+        np.ix_(
+            _blocks(silent_s[:, None].astype(np.float32), COARSE)[:, 0] >= COARSE / 2,
+            _blocks(silent_a[:, None].astype(np.float32), COARSE)[:, 0] >= COARSE / 2,
+        )
+    ] = 0
+    rough = _dtw(coarse.astype(np.float32), free_start=max(free_start // COARSE, 1))
+    ri = np.array([i for i, _ in rough], float) * COARSE + COARSE / 2
+    rj = np.array([j for _, j in rough], float) * COARSE + COARSE / 2
+    centre = np.interp(np.arange(n_s), ri, rj)
+    half = round(BAND / CHROMA_HOP)
+    width = min(2 * half + 1, n_a)
+    lo = np.clip(np.rint(centre).astype(int) - half, 0, n_a - width)
+
+    def cost_row(i: int, a: int, b: int) -> np.ndarray:
+        return _row_cost(us, ua, silent_s, silent_a, os_, oa, i, a, b)
+
+    return _dtw_banded(cost_row, n_s, n_a, lo, width, free_start)
+
+
 def _running_median(x: np.ndarray, k: int) -> np.ndarray:
     if len(x) < k:
         return np.full_like(x, np.median(x)) if len(x) else x
@@ -694,13 +788,35 @@ def _running_median(x: np.ndarray, k: int) -> np.ndarray:
 
 
 def chroma_path(
-    score: Score, y: np.ndarray, onsets: Onsets, attacks: np.ndarray, *, quality: bool = False
+    score: Score,
+    y: np.ndarray,
+    onsets: Onsets,
+    attacks: np.ndarray,
+    *,
+    quality: bool = False,
+    two_pass: bool | None = None,
 ):
     """Audio time of every score attack (sorted score times), from pitch content and onsets.
     With `quality`, also the mean chroma similarity along the path (1 = identical pitch content,
     ~0.5 or less = the recording does not sound like this score)."""
     a_t, a_c = _audio_chroma(y)
     s_t, s_c = _score_chroma(score.notes, score.duration)
+    if two_pass is None:  # long pieces: the full matrix would not fit a small server
+        two_pass = len(s_t) * len(a_t) > BANDED_CELLS
+    if two_pass:
+        silent_s = np.linalg.norm(s_c, axis=1) < 1e-6
+        level = np.linalg.norm(a_c, axis=1)
+        silent_a = level < 1e-3 * max(float(level.max()), 1e-9)
+        os_ = oa = None
+        if ONSET_WEIGHT > 0:
+            os_ = _unit(_score_onset_chroma(score.notes, len(s_t)))
+            oa = _unit(_audio_onset_chroma(y, len(a_t)))
+        path = _dtw_two_pass(
+            _unit(s_c), _unit(a_c), silent_s, silent_a, os_, oa, free_start=int(5 / CHROMA_HOP)
+        )
+        return _finish_chroma(
+            s_t, s_c, a_t, a_c, silent_s, silent_a, path, onsets, attacks, quality
+        )
     cost = _unit(s_c).astype(np.float32) @ _unit(a_c).astype(np.float32).T
     np.subtract(1.0, cost, out=cost)  # float32 and in place: the matrix is the big allocation
     silent_s = np.linalg.norm(s_c, axis=1) < 1e-6
@@ -716,6 +832,12 @@ def chroma_path(
         cost += on
         del on
     path = _dtw(cost, free_start=int(5 / CHROMA_HOP))
+    del cost
+    return _finish_chroma(s_t, s_c, a_t, a_c, silent_s, silent_a, path, onsets, attacks, quality)
+
+
+def _finish_chroma(s_t, s_c, a_t, a_c, silent_s, silent_a, path, onsets, attacks, quality):
+    """From the DTW path to the audio time of every attack, refined on the onsets heard."""
     sounding = [(i, j) for i, j in path if not silent_s[i] and not silent_a[j]]
     us, ua = _unit(s_c), _unit(a_c)  # chroma alone, whatever the onsets weighed in the path
     similarity = float(np.mean([us[i] @ ua[j] for i, j in sounding])) if sounding else 0.0
