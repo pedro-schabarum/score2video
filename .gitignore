@@ -16,3 +16,4 @@ testes/
 
 # web app local settings
 web/.env
+dump.rdb
