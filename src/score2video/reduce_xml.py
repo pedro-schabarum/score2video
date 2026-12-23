@@ -361,7 +361,9 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
     if title:
         _sub(_sub(root, "work"), "work-title", title)
     plist = _sub(root, "part-list")
-    names = ["Melodia", "Redução", "Redução II", *red.grand]
+    names = ["Melodia", "Redução", "Redução II", "Tutti", *red.grand]
+    sizes = [2, 2, 3] + [2] * len(red.grand)  # staves of each part after the melody
+    offsets = [sum(sizes[:k]) for k in range(len(sizes))]
     for k, name in enumerate(names):
         sp = _sub(plist, "score-part", id=f"P{k + 1}")
         _sub(sp, "part-name", name)
@@ -427,14 +429,14 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
         if mel_8va[i] and (i == last or not mel_8va[i + 1]):
             _octave_shift(mm, "stop", None)
 
-        # piano parts: A (staves 1-2 of the reduction) and B (3-4)
+        # the reduction's parts: piano A, piano B, the tutti's three staves, then each harp/piano
         for p, pno in enumerate(pianos):
             pm = _sub(pno, "measure", number=m.number)
-            clefs = rm.clefs[2 * p : 2 * p + 2]
-            pairs = [(1, (c, 2 if c == "G" else 4)) for c in clefs[:1]]
-            pairs += [(2, (c, 2 if c == "G" else 4)) for c in clefs[1:]]
+            lo, hi = offsets[p], offsets[p] + sizes[p]
+            clefs = rm.clefs[lo:hi]
+            pairs = [(k + 1, (c, 2 if c == "G" else 4)) for k, c in enumerate(clefs)]
             if changed_time or changed_key:
-                _attributes(pm, m.key, m.time, pairs, staves=2)
+                _attributes(pm, m.key, m.time, pairs, staves=sizes[p])
             elif clefs != piano_clefs[p]:
                 attr = _sub(pm, "attributes")
                 for number, (sign, line) in pairs:
@@ -444,7 +446,7 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
             piano_clefs[p] = clefs
             if p == 0 and top_8va[i] and (first or not top_8va[i - 1]):
                 _octave_shift(pm, "down", 1)
-            for k, voices in enumerate(rm.staves[2 * p : 2 * p + 2]):
+            for k, voices in enumerate(rm.staves[lo:hi]):
                 acc = _Accidentals(m.key)
                 voices = [v for v in voices if any(ev.notes for ev in v)]
                 two = len(voices) == 2
@@ -464,7 +466,7 @@ def write_musicxml(red: Reduction, path: str | Path, title: str | None = None) -
                         fermatas,
                         v == 1,
                         beat_group(m.time),
-                        cross=p >= 2,
+                        cross=p >= 3,
                     )
                 if p == 0 and k == 0 and top_8va[i] and (i == last or not top_8va[i + 1]):
                     _octave_shift(pm, "stop", 1)

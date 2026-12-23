@@ -244,7 +244,7 @@ def test_the_climax_is_an_expanded_piano_by_register():
     red = reduce_score(fs, _melody(fs))
     for rm in red.measures:
         assert rm.mode == LAYERS and not rm.melody
-        assert rm.clefs == ("G", "G", "F", "F")
+        assert rm.clefs[:4] == ("G", "G", "F", "F")
         played = {n.part for voices in rm.staves for v in voices for ev in v for n in ev.notes}
         assert {"P1", "P2"} <= played  # the flutes' figure, in thirds
         assert not {"P3", "P4"} & played  # its octave below is a doubling: left out
@@ -265,7 +265,7 @@ def test_each_mode_starts_a_new_system(tmp_path):
     out = tmp_path / "r.musicxml"
     write_musicxml(reduce_score(fs, melody), out)
     root = ET.parse(out).getroot()
-    assert [p.get("id") for p in root.findall("part")] == ["P1", "P2", "P3"]
+    assert [p.get("id") for p in root.findall("part")] == ["P1", "P2", "P3", "P4"]
     breaks = [
         m.get("number") for m in root.find("part").findall("measure") if m.find("print") is not None
     ]
@@ -322,3 +322,60 @@ def test_tuplets_are_written_as_tuplets(tmp_path):
     ]
     assert tm == [("3", "eighth")] * 3 + [("5", "16th")] * 5
     assert [t.get("type") for t in root.iter("tuplet")] == ["start", "stop", "start", "stop"]
+
+
+def _tutti(measures=2):
+    """Thirteen lines in one rhythm, doubled in octaves from C2 up to C5 with no gap."""
+    parts = [Part(f"P{k + 1}", f"Violins {k + 1}", False) for k in range(13)]
+    pitches = (72, 70, 69, 67, 65, 62, 60, 57, 55, 52, 48, 43, 36)
+    notes = [
+        _n(f"P{k + 1}", m, b, 1, p - b % 2)
+        for m in range(measures)
+        for b in range(4)
+        for k, p in enumerate(pitches)
+    ]
+    ms = [Measure(str(i + 1), F(4 * i), F(4), (4, 4), key=-3) for i in range(measures)]
+    for n in notes:
+        n.onset += ms[n.measure].start
+    return FullScore(parts, ms, notes)
+
+
+def test_one_group_over_three_octaves_is_one_system_of_three_staves():
+    from score2video.reduce import BLOCKS
+
+    fs = _tutti()
+    red = reduce_score(fs, _melody(fs))
+    for rm in red.measures:
+        assert rm.mode == BLOCKS and rm.layout == "three"
+        assert not any(ev.notes for st in rm.staves[:4] for v in st for ev in v)  # pianos empty
+        used = [k for k in range(4, 7) if any(ev.notes for v in rm.staves[k] for ev in v)]
+        assert used == [4, 5, 6]
+
+
+def test_two_groups_an_octave_apart_stay_two_systems():
+    fs = _chorale()
+    red = reduce_score(fs, _melody(fs))
+    assert {rm.layout for rm in red.measures} == {"two"}
+
+
+def test_grace_notes_are_kept_in_every_staff():
+    fs = _climax()
+    for m in range(2):  # an acciaccatura before the oboe's first note (a doubling, left out)
+        g = _n("P3", m, 0, 0, 79)
+        g.grace = True
+        fs.notes.append(g)
+        g2 = _n("P1", m, 0, 0, 91)  # and before the flute's, which stays in the reduction
+        g2.grace = True
+        g2.onset += fs.measures[m].start
+        fs.notes.append(g2)
+        g.onset += fs.measures[m].start
+    red = reduce_score(fs, _melody(fs))
+    graces = [
+        g.pitch
+        for rm in red.measures
+        for st in rm.staves
+        for v in st
+        for ev in v
+        for g in ev.graces
+    ]
+    assert graces.count(91) == 2

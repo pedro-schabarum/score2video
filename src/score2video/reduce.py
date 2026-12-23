@@ -44,7 +44,11 @@ BLOCK_LINES = 3  # a measure is a block when at least this many lines play...
 BLOCK_SHARE = 2  # ...and the melody line shares its rhythm with this many others (or none leads)
 LAYER_LINES = 12  # layers: at least this many lines...
 LAYER_KINDS = 4  # ...in at least this many (family, rhythm) groups
-SPLIT_GAP = 7  # a block splits in two systems at a jump of a fifth or more between lines
+SPLIT_GAP = 7  # a block splits in two systems at a jump of a fifth or more between lines...
+GROUPS_GAP = 12  # ...when the passage has two groups: an octave or more between its lines
+TUTTI_SPAN = 24  # one group spanning two octaves or more: one system of three staves
+TUTTI_STAVES = (64, 52)  # lowest middle pitch of the tutti's staves 1-2 (E4, E3)
+TUTTI_CLEFS = ("G", "F", "F")
 LAYER_GAP = 7  # inside a family, lines this far apart become separate voices
 LAYER_STAVES = (74, 60, 48)  # lowest middle pitch of staves 1-3 in layers (D5, C4, C3)
 LAYER_STAY = 5  # a layer keeps last measure's staff while it is within a fourth of its range
@@ -125,6 +129,7 @@ class ReducedMeasure:
     staves: list[list[list[Event]]]
     mode: str = MELODY
     clefs: tuple[str, ...] = CLEFS[MELODY]
+    layout: str | None = None  # blocks: "two" systems, "three" staves in one, or "one" piano
 
 
 @dataclass
@@ -340,6 +345,43 @@ def _split_blocks(lines: dict[Line, list[_Seg]]) -> tuple[list[list[_Seg]], list
     return ordered[:k], ordered[k:]
 
 
+def _block_layouts(segments: list[list[_Seg]], mode_of: list[str]) -> list[str | None]:
+    """How each run of blocks is written: "two" systems when it holds two groups (an octave or
+    more between its lines), else "three" staves in one system when one group spans two octaves
+    or more (a tutti in doublings), else "one" piano. Decided over the whole run, so a system
+    does not change shape from one measure to the next."""
+    out: list[str | None] = [None] * len(mode_of)
+    i = 0
+    while i < len(mode_of):
+        j = i
+        while j < len(mode_of) and mode_of[j] == mode_of[i]:
+            j += 1
+        if mode_of[i] == BLOCKS:
+            gaps, spans = [], []
+            for segs in segments[i:j]:
+                means = sorted((_mean_pitch(o) for o in _by_line(segs).values()), reverse=True)
+                if len(means) >= 2:
+                    gaps.append(max(a - b for a, b in pairwise(means)))
+                    spans.append(means[0] - means[-1])
+            gap = statistics.median(gaps) if gaps else 0
+            span = statistics.median(spans) if spans else 0
+            layout = "two" if gap >= GROUPS_GAP else "three" if span >= TUTTI_SPAN else "one"
+            out[i:j] = [layout] * (j - i)
+        i = j
+    return out
+
+
+def _add_graces(staves: list[list[list[Event]]], graces: dict, start: Fraction) -> None:
+    """Grace notes before every event whose notes have them (one of each pitch)."""
+    for voices in staves:
+        for ev in (e for v in voices for e in v):
+            found = {}
+            for n in ev.notes:
+                for g in graces.get(((n.part, n.voice), start + ev.onset), []):
+                    found.setdefault(g.pitch, g)
+            ev.graces = [found[p] for p in sorted(found, reverse=True)] if found else ev.graces
+
+
 def _treble_bass(group: list[list[_Seg]]) -> list[list[list[_Seg]]]:
     staves: list[list[list[_Seg]]] = [[], []]
     for own in group:
@@ -354,12 +396,13 @@ def _doubles(low: list[_Seg], high: list[_Seg]) -> bool:
     return hits >= DOUBLING * len(low)
 
 
-def _layer_staff(mid: float, before: int | None) -> int:
-    """Staff (0-3) of a layer by its middle pitch, staying where it was when it is close."""
-    staff = sum(mid < floor for floor in LAYER_STAVES)
+def _layer_staff(mid: float, before: int | None, floors: tuple[int, ...] = LAYER_STAVES) -> int:
+    """Staff of a layer by its middle pitch (`floors`: lowest middle pitch of each staff after
+    the first), staying where it was when it is close."""
+    staff = sum(mid < floor for floor in floors)
     if before is not None and staff != before:
-        top = LAYER_STAVES[before - 1] if before > 0 else 999
-        bottom = LAYER_STAVES[before] if before < len(LAYER_STAVES) else -999
+        top = floors[before - 1] if before > 0 else 999
+        bottom = floors[before] if before < len(floors) else -999
         if bottom - LAYER_STAY <= mid < top + LAYER_STAY:
             return before
     return staff
@@ -509,17 +552,34 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
     prev_line, clef = NONE, "G"
     run_clef = _melody_clefs(fs, melody, mel_segs)
     layer_staff: dict[tuple[str, int], int] = {}
+    tutti_staff: dict[Line, int] = {}
+    layout = _block_layouts(segments, mode_of)
+    no_tutti: list[list[list[Event]]] = [[], [], []]
     for i, m in enumerate(fs.measures):
         mode = mode_of[i]
+        tutti: list[list[list[Event]]] = no_tutti
         if mode != MELODY:
             lines = _by_line(segments[i])
-            if mode == BLOCKS:
+            staves: list[list[list[_Seg]]] = [[], [], [], []]
+            keep = (True, False, True, False)
+            if mode == BLOCKS and layout[i] == "two":
                 upper, lower = _split_blocks(lines)
                 staves = _treble_bass(upper) + _treble_bass(lower)
                 _fit_two_voices(staves[:2], m.number, names, warnings)
                 _fit_two_voices(staves[2:], m.number, names, warnings)
+            elif mode == BLOCKS and layout[i] == "one":
+                staves = _treble_bass(list(lines.values())) + [[], []]
+                _fit_two_voices(staves[:2], m.number, names, warnings)
+            elif mode == BLOCKS:  # one group over three staves, each line staying on its staff
+                three: list[list[list[_Seg]]] = [[], [], []]
+                for line, own in lines.items():
+                    mid = statistics.median(x.note.pitch for x in own)
+                    tutti_staff[line] = _layer_staff(mid, tutti_staff.get(line), TUTTI_STAVES)
+                    three[tutti_staff[line]].append(own)
+                _fit_voices(three, m.number, names, warnings)
+                tutti = [_voices(st, k == 0) for k, st in enumerate(three)]
             else:
-                staves = [[], [], [], []]
+                keep = (True, True, False, False)
                 seen: dict[str, int] = defaultdict(int)
                 for unit in _layer_units(lines, fam):
                     # a layer is known by its family and rank in it (the flutes' figure, the harp)
@@ -529,13 +589,13 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
                     layer_staff[key] = _layer_staff(mid, layer_staff.get(key))
                     staves[layer_staff[key]].append(unit)
                 _fit_voices(staves, m.number, names, warnings)
-            keep = (True, False, True, False) if mode == BLOCKS else (True, True, False, False)
-            out = [_voices(st, keep[k]) for k, st in enumerate(staves)]
+            out = [_voices(st, keep[k]) for k, st in enumerate(staves)] + tutti
             for g in grand:
                 gs = [x for x in grand_segs[i] if x.line[0] == g]
                 out += _grand_staves(gs, m.number, names, warnings)
-            clefs = CLEFS[mode] + ("G", "F") * len(grand)
-            measures.append(ReducedMeasure([], None, clef, out, mode, clefs))
+            _add_graces(out, graces, m.start)
+            clefs = CLEFS[mode] + TUTTI_CLEFS + ("G", "F") * len(grand)
+            measures.append(ReducedMeasure([], None, clef, out, mode, clefs, layout[i]))
             prev_line = NONE
             continue
         lead = melody[i].line
@@ -548,17 +608,19 @@ def reduce_score(fs: FullScore, melody: list[Guess] | None = None) -> Reduction:
             clef = run_clef[i]
         prev_line = lead
 
-        staves: list[list[list[_Seg]]] = [[], []]
+        staves = [[], []]
         for line, per_measure in by_line.items():
             if per_measure[i]:
                 staves[staff_of[line][i]].append(per_measure[i])
         _fit_two_voices(staves, m.number, names, warnings)
 
         out_staves = [_voices(st, keep_top=(k == 0)) for k, st in enumerate(staves)] + [[], []]
+        out_staves += tutti
         for g in grand:
             gs = [x for x in grand_segs[i] if x.line[0] == g]
             out_staves += _grand_staves(gs, m.number, names, warnings)
-        clefs = CLEFS[MELODY] + ("G", "F") * len(grand)
+        _add_graces(out_staves, graces, m.start)
+        clefs = CLEFS[MELODY] + TUTTI_CLEFS + ("G", "F") * len(grand)
         measures.append(ReducedMeasure(mel_events, label, clef, out_staves, MELODY, clefs))
 
     # an empty melody staff takes the clef of the tune that comes next, so no clef change sits

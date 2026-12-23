@@ -14,6 +14,10 @@
   runs from one hand into the other crosses staves instead of being cut in two. Held chords no
   longer make a block (a block is a group moving together); notes tied over the bar are not
   attacks.
+- `reduce`: a block is written by its shape, over the whole passage: two systems when it holds
+  two groups (an octave or more between its lines), one system of three staves (treble, bass,
+  bass) when one group in doublings spans two octaves or more, else one piano. Grace notes are
+  kept in every staff, not only on the melody.
 - `reduce`: tuplets are written as tuplets (`time-modification` and brackets) instead of plain
   notes; MusicXML divisions go from 24 to 1680 per quarter, for quintuplets and septuplets.
 - `score2video reduce` (experimental): reduces a full orchestral score to a melody staff, labelled
