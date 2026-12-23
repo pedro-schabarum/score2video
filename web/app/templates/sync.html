@@ -11,7 +11,7 @@
     {% if m.first_note %}<dt>1ª nota</dt><dd>{{ "%.2f" | format(m.first_note.time) }} s (c. {{ m.first_note.measure }})</dd>{% endif %}
     <dt>Maior deriva do tempo escrito</dt><dd>{{ "%.2f" | format(m.max_drift) }} s</dd>
     <dt>Tempo local</dt><dd>{{ "%.2f" | format(m.rate_spread[0]) }}× a {{ "%.2f" | format(m.rate_spread[1]) }}×</dd>
-    <dt>Âncoras</dt><dd>{{ m.anchors }}{% if anchor_version %} · <a href="/api/projects/{{ project.id }}/anchors/{{ anchor_version }}/download">baixar (v{{ anchor_version }})</a>{% endif %}</dd>
+    <dt>Âncoras</dt><dd>{{ m.anchors }}{% if anchor_version %} · {% if not stale %}<a href="/projects/{{ project.id }}/editor?v={{ anchor_version }}">abrir no editor</a> · {% endif %}<a href="/api/projects/{{ project.id }}/anchors/{{ anchor_version }}/download">baixar (v{{ anchor_version }})</a>{% endif %}</dd>
     <dt>Feita em</dt><dd>{{ run.created_at | when }} · {{ "%.1f" | format(m.seconds) }} s · core {{ run.core_version }}</dd>
   </dl>
   {% if m.timemap_warning %}<p class="error">{{ m.timemap_warning }}</p>{% endif %}
@@ -22,7 +22,7 @@
   <h2>Trechos a conferir ({{ stretches | length }})</h2>
   {% if stretches %}
   <table class="runs">
-    <thead><tr><th>Compassos</th><th>Tempo</th><th>Tipo</th><th>Detalhe</th></tr></thead>
+    <thead><tr><th>Compassos</th><th>Tempo</th><th>Tipo</th><th>Detalhe</th><th></th></tr></thead>
     <tbody>
     {% for s in stretches %}
     <tr>
@@ -30,6 +30,7 @@
       <td>{{ s.start | clock }}–{{ s.end | clock }}</td>
       <td>{{ s.kind | stretch_kind }}</td>
       <td class="muted">{{ s.detail }}</td>
+      <td>{% if anchor_version and not stale %}<a href="/projects/{{ project.id }}/editor?v={{ anchor_version }}&amp;t={{ "%.2f" | format([s.start - 1, 0] | max) }}">corrigir</a>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>

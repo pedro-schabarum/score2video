@@ -39,6 +39,12 @@ EXTENSIONS: dict[AssetKind, dict[str, str]] = {
 }
 
 
+def derived_keys(asset: Asset) -> list[str]:
+    """Storage objects made from an asset by its validation (the anchor editor's files),
+    removed with it."""
+    return [k for k in (asset.meta.get("editor_key"), asset.meta.get("peaks_key")) if k]
+
+
 def max_size(settings: Settings, kind: AssetKind) -> int:
     mb = {
         AssetKind.score: settings.max_score_mb,
@@ -184,7 +190,7 @@ async def finish_upload(
     for a in older:
         await db.delete(a)
     await db.commit()
-    await storage.delete(*(a.key for a in older))
+    await storage.delete(*(k for a in older for k in (a.key, *derived_keys(a))))
     await db.refresh(asset)
     return asset, True
 

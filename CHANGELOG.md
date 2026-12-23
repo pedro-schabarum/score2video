@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `api.score_map(score)`: what a page needs to place anchors on the engraved score and follow
+  them live, as JSON-ready data: the score time of each attack per measure (what an anchor
+  `{measure, note}` pins), of every note, rest and measure, and the attack each note starts at.
+  `note_times` is this warped through the anchors; the web editor redoes it in the browser.
+
 ## 0.7.0 (2026-12-23)
 
 The core as a Python API, ready for the web app's workers.

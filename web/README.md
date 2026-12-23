@@ -61,7 +61,8 @@ Limits (MB, `S2V_MAX_*_MB`): score 20, audio 200, art 20.
 Once confirmed, each file is checked by a job (see below): the score is read with `defusedxml`
 first (no entity declarations or external references, which Verovio would follow) and then with
 the core's `info`; the audio with `ffprobe` (at most `S2V_MAX_AUDIO_MINUTES`, 20); the art with
-Pillow (at most 50 megapixels). The outcome lands on the asset: `checked_at`, `check_error` (a
+Pillow (at most 50 megapixels). The same job leaves what the anchor editor reads (below). The
+outcome lands on the asset: `checked_at`, `check_error` (a
 message for the person) and `meta` (measures and duration; codec and duration; image size), plus
 its `sha256`.
 
@@ -93,6 +94,33 @@ sends HTML fragments).
   with "passou do tempo limite". Failures caused by the file say what is wrong with it.
 - Jobs must run on the main thread of their process: Verovio cannot load its fonts from any other
   thread. The worker does that; never call the core from a thread pool.
+## Anchor editor
+
+`/projects/{id}/editor` (`?v=` a version of the anchors, `?t=` where to start, in seconds) shows
+the score engraved by the core, with the same ids as the video, above the waveform of the
+recording. Notes the sync did not hear are red, notes with an anchor blue, the note playing gold.
+
+- Click a note, then the waveform: the anchor of that attack goes there, snapped to the nearest
+  heard attack (hold Alt for no snap). Drag an anchor to move it; arrows nudge it 10 ms (Shift:
+  1 ms); Delete removes it; `A` pins the selected note where the audio is; `E` marks the end.
+- The notes light while the recording plays (speed 0.5×, 0.75×, 1×), through the anchors as they
+  are on the page: the core's warp (piecewise-linear through the anchors) is redone in the
+  browser, so an edit shows at once. An anchor can never cross its neighbours.
+- The stretches to check of the sync the anchors come from are listed (in order, or the worst
+  first) and shaded on the waveform; a click goes there. The sync page links each one here.
+- Saving makes a new `manual` version, with the one it was edited from as `parent`; versions
+  never change. The API checks the anchors with the same rules as the core's `validate_anchors`
+  (a test compares them), from the score map, without Verovio.
+
+What it reads is made when the files are checked: the score's pages and the core's `score_map`
+(`projects/{id}/editor/{asset}/score.json`) and the waveform peaks of the audio, the loudest
+sample of every 10 ms (`.../peaks.json`). Files checked before this existed are checked again the
+first time the editor opens (`POST /api/projects/{id}/editor/prepare`). The audio is played from
+the storage: `/api/projects/{id}/editor/audio/{asset}` redirects to a pre-signed URL valid for
+`S2V_MEDIA_URL_TTL` (4 h); the page asks for a new one if it expires.
+
+Plain JavaScript in `app/static/editor/` (no build, no library: the waveform is a canvas).
+
 ## API
 
 All under `/api`, JSON, authenticated by the session cookie (`/docs` has the full schema).
@@ -114,6 +142,11 @@ GET    /projects/{id}/syncs         sync runs, newest first;  GET /projects/{id}
 GET    /projects/{id}/syncs/{n}/report          the core's report data (JSON)
 GET    /projects/{id}/anchors       anchor versions;  GET /projects/{id}/anchors/{v}
 GET    /projects/{id}/anchors/{v}/download      as the .anchors.json the CLI reads
+POST   /projects/{id}/anchors       save a new manual version (checked; 422 says what is wrong)
+GET    /projects/{id}/editor        the editor's data (?version=); 409 `prepare`, `stale`...
+POST   /projects/{id}/editor/prepare            make the editor's files of older uploads
+GET    /projects/{id}/editor/files/{asset}/score|peaks   pages + score map, waveform (cached)
+GET    /projects/{id}/editor/audio/{asset}      redirect to the recording in the storage
 ```
 
 ## Settings

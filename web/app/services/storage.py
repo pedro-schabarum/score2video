@@ -33,6 +33,7 @@ class Storage:
         self.bucket = settings.s3_bucket
         self.upload_ttl = settings.upload_url_ttl
         self.download_ttl = settings.download_url_ttl
+        self.media_ttl = settings.media_url_ttl
         common = {
             "aws_access_key_id": settings.s3_access_key,
             "aws_secret_access_key": settings.s3_secret_key,
@@ -67,6 +68,13 @@ class Storage:
                 "ResponseContentDisposition": f'attachment; filename="{filename}"',
             },
             ExpiresIn=self.download_ttl,
+        )
+
+    def presign_media(self, key: str) -> str:
+        """For an <audio> element: shown inline, valid for a whole editing session (each
+        seek is a new range request on the same URL)."""
+        return self._public.generate_presigned_url(
+            "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=self.media_ttl
         )
 
     async def head(self, key: str) -> ObjectInfo | None:

@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Editor de âncoras · {{ project.title }} · score2video{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='editor/editor.css') }}">{% endblock %}
+{% block main_attrs %} class="wide"{% endblock %}
+{% block content %}
+<div id="editor" class="editor" data-project="{{ project.id }}"{% if version %} data-version="{{ version }}"{% endif %}{% if start is not none %} data-start="{{ start }}"{% endif %}>
+  <div class="ed-head">
+    <p class="ed-back"><a href="/projects/{{ project.id }}">← {{ project.title }}</a></p>
+    <h1>Editor de âncoras</h1>
+    <label class="ed-version">Versão
+      <select id="ed-versions" disabled><option>…</option></select>
+    </label>
+    <span id="ed-origin" class="muted"></span>
+  </div>
+
+  <div class="ed-bar" role="toolbar" aria-label="Controles">
+    <button type="button" id="ed-play" disabled title="Tocar / pausar (espaço)">▶</button>
+    <span id="ed-time" class="ed-time">0:00.0</span>
+    <label class="muted">velocidade
+      <select id="ed-rate"><option value="0.5">0,5×</option><option value="0.75">0,75×</option><option value="1" selected>1×</option></select>
+    </label>
+    <label class="muted"><input type="checkbox" id="ed-follow" checked> seguir</label>
+    <span class="ed-sep"></span>
+    <button type="button" class="ghost" id="ed-undo" disabled title="Desfazer (Ctrl+Z)">Desfazer</button>
+    <button type="button" class="ghost" id="ed-redo" disabled title="Refazer (Ctrl+Shift+Z)">Refazer</button>
+    <button type="button" class="ghost" id="ed-delete" disabled title="Apagar a âncora selecionada (Delete)">Apagar âncora</button>
+    <span class="ed-sep"></span>
+    <button type="button" id="ed-save" disabled title="Salvar como versão nova (Ctrl+S)">Salvar</button>
+    <a id="ed-download" class="muted" hidden>baixar .json</a>
+  </div>
+  <p id="ed-status" class="ed-status" aria-live="polite">Carregando…</p>
+
+  <div id="ed-score" class="ed-score" tabindex="-1"></div>
+
+  <div class="ed-wave">
+    <canvas id="ed-overview" class="ed-overview" height="34" aria-label="Visão geral da gravação"></canvas>
+    <canvas id="ed-canvas" class="ed-canvas" height="190" aria-label="Forma de onda com âncoras"></canvas>
+    <div class="ed-zoom">
+      <button type="button" class="ghost" id="ed-zoom-out" title="Afastar (Ctrl + roda)">−</button>
+      <button type="button" class="ghost" id="ed-zoom-in" title="Aproximar (Ctrl + roda)">+</button>
+      <span class="muted">roda: andar · Ctrl + roda: zoom · Alt ao soltar: sem ímã nos ataques</span>
+    </div>
+  </div>
+
+  <div class="ed-lower">
+    <section class="card ed-stretches">
+      <h2>Trechos a conferir
+        <select id="ed-order" aria-label="Ordem dos trechos">
+          <option value="time">pela ordem</option>
+          <option value="weight">mais graves primeiro</option>
+        </select>
+      </h2>
+      <ol id="ed-stretches" class="ed-list"><li class="muted">—</li></ol>
+    </section>
+    <section class="card ed-help">
+      <h2>Como usar</h2>
+      <ul>
+        <li>Clique numa nota da partitura e depois na onda: a âncora daquele ataque vai para lá (com ímã no ataque ouvido mais perto).</li>
+        <li>Arraste uma âncora na onda para movê-la; <kbd>←</kbd>/<kbd>→</kbd> mexem 10 ms (com <kbd>Shift</kbd>, 1 ms).</li>
+        <li><kbd>A</kbd> põe a âncora da nota selecionada no ponto que está tocando; <kbd>E</kbd> marca o fim da música.</li>
+        <li><kbd>,</kbd>/<kbd>.</kbd> vão para a âncora anterior/seguinte; <kbd>Delete</kbd> apaga; <kbd>Esc</kbd> solta a seleção.</li>
+        <li>Clique na onda sem nota selecionada para tocar dali. Duplo clique numa nota toca a partir dela.</li>
+        <li>Salvar cria uma versão nova; as anteriores ficam.</li>
+      </ul>
+    </section>
+  </div>
+  <audio id="ed-audio" preload="auto"></audio>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='editor/editor.js') }}"></script>{% endblock %}

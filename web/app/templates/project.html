@@ -52,7 +52,30 @@
   <h3>Sincronias</h3>
   {% include "partials/syncs.html" %}
 </section>
-<p class="muted">Editor de âncoras e render chegam nas próximas etapas.</p>
+<section class="card">
+  <h2>Âncoras</h2>
+  <p class="muted">Corrija a sincronia à mão: cada vez que salva, vira uma versão nova.</p>
+  <p class="row">
+    {% if can_sync %}<a class="button" href="/projects/{{ project.id }}/editor">Abrir o editor</a>{% else %}<span class="muted">{{ sync_blocker }}</span>{% endif %}
+  </p>
+  {% if anchor_sets %}
+  <table class="runs">
+    <thead><tr><th>Versão</th><th>Origem</th><th>Âncoras</th><th>Quando</th><th></th></tr></thead>
+    <tbody>
+    {% for a in anchor_sets %}
+    <tr{% if a.score_asset_id != current_score_id %} class="stale" title="de uma partitura que já foi trocada"{% endif %}>
+      <td>v{{ a.version }}</td>
+      <td>{% if a.origin.value == "auto" %}automática{% else %}manual{% if a.parent_id in versions %} (de v{{ versions[a.parent_id] }}){% endif %}{% endif %}</td>
+      <td>{{ a.anchors | length }}</td>
+      <td>{{ a.created_at | when }}</td>
+      <td>{% if a.score_asset_id == current_score_id and can_sync %}<a href="/projects/{{ project.id }}/editor?v={{ a.version }}">editar</a> · {% endif %}<a href="/api/projects/{{ project.id }}/anchors/{{ a.version }}/download">.json</a></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+<p class="muted">O render pelo navegador chega na próxima etapa.</p>
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', path='vendor/htmx-2.0.11.min.js') }}"></script>

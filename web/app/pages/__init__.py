@@ -48,6 +48,7 @@ STAGES = {
     "match": "casando os ataques",
     "finish": "acertando o fim",
     "report": "montando o relatório",
+    "editor": "preparando o editor",
     "done": "pronto",
 }
 STATUSES = {
@@ -103,6 +104,7 @@ async def _syncs_context(db: AsyncSession, user: User, project: Project) -> dict
     score = svc.current_assets(project).get(AssetKind.score)
     return {
         "runs": runs,
+        "anchor_sets": sets,
         "versions": {a.id: a.version for a in sets},
         "project_id": project.id,
         "current_score_id": score.id if score else None,
@@ -351,6 +353,27 @@ async def sync_page(
             "anchor_version": sets.get(run.anchor_set_id),
             "stale": score is None or score.id != run.score_asset_id,
         },
+    )
+
+
+@router.get("/projects/{project_id}/editor", response_class=HTMLResponse)
+async def editor_page(
+    request: Request,
+    project_id: uuid.UUID,
+    v: int | None = None,
+    t: float | None = None,
+    user: User | None = Depends(optional_user),
+    db: AsyncSession = Depends(get_session),
+):
+    """The anchor editor. Everything it shows comes from the JSON API (`/api/.../editor`):
+    `v` picks the version of the anchors (default: the newest), `t` where to start (s)."""
+    if user is None:
+        return _to_login()
+    project = await svc.get_project(db, user, project_id)
+    return templates.TemplateResponse(
+        request,
+        "editor.html",
+        {"user": user, "project": project, "version": v, "start": t},
     )
 
 

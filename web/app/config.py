@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     s3_region: str = "us-east-1"
     upload_url_ttl: int = 900  # seconds a pre-signed upload stays valid
     download_url_ttl: int = 300
+    media_url_ttl: int = 60 * 60 * 4  # the editor's audio: the page asks for a new one if it ends
 
     secret: str = DEV_SECRET
     cookie_secure: bool = False  # True behind HTTPS

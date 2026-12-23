@@ -20,9 +20,10 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.jobs import state
-from app.jobs.checks import CheckError, check_art, check_audio, check_score
+from app.jobs.checks import CheckError, audio_peaks, check_art, check_audio, check_score
 from app.jobs.runtime import Runtime, get_runtime
 from app.models import AnchorOrigin, AnchorSet, Asset, AssetKind, Job, Project, SyncRun
+from app.services.editor import editor_key
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +63,11 @@ def _run(job_id: str, work) -> None:
     state.succeed(rt, jid, result)
 
 
+def _put_json(rt: Runtime, key: str, data: dict) -> str:
+    rt.storage.put_bytes(key, json.dumps(data, separators=(",", ":")).encode(), "application/json")
+    return key
+
+
 # --- validation ------------------------------------------------------------------------------
 
 
@@ -76,6 +82,7 @@ def _validate(rt: Runtime, job: Job) -> dict:
         if asset is None:
             raise JobError("o arquivo foi trocado ou apagado antes da conferência")
         kind, key, ext = asset.kind, asset.key, Path(asset.key).suffix
+        asset_id = asset.id
 
     with TemporaryDirectory(prefix="s2v-") as tmp:
         path = Path(tmp) / f"file{ext}"
@@ -85,13 +92,23 @@ def _validate(rt: Runtime, job: Job) -> dict:
         digest = _sha256(path)
         try:
             if kind == AssetKind.score:
-                meta, error = check_score(path), None
+                meta, score = check_score(path)
+                progress("editor", 0.7)
+                meta["editor_key"] = _put_json(rt, editor_key(job.project_id, asset_id, "score"), {
+                    "pages": score.pages, **api.score_map(score)
+                })  # fmt: skip
             elif kind == AssetKind.audio:
-                meta, error = check_audio(path, rt.settings.max_audio_minutes), None
+                meta = check_audio(path, rt.settings.max_audio_minutes)
+                progress("editor", 0.7)
+                peaks = audio_peaks(path, meta["duration"])
+                meta["peaks_key"] = _put_json(
+                    rt, editor_key(job.project_id, asset_id, "peaks"), peaks
+                )
             elif kind == AssetKind.art:
-                meta, error = check_art(path, rt.settings.max_art_megapixels), None
+                meta = check_art(path, rt.settings.max_art_megapixels)
             else:
-                meta, error = {}, None
+                meta = {}
+            error = None
         except CheckError as e:
             meta, error = {}, str(e)
 

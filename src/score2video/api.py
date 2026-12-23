@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 import multiprocessing
 import os
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -36,6 +37,7 @@ from .score import Score, load_score, timemap_warning
 from .sync import (
     Anchor,
     TimeWarp,
+    _attack_times,
     anchors_from_json,
     anchors_to_json,
     build_warp,
@@ -60,6 +62,7 @@ __all__ = [
     "render",
     "render_report_html",
     "report_data",
+    "score_map",
     "sync",
     "timemap_warning",
     "validate_anchors",
@@ -142,6 +145,50 @@ def note_times(
     for rest, t in score.rest_times.items():
         times.setdefault(rest, warp.to_audio(t))
     return times
+
+
+SCORE_MAP_VERSION = 1
+
+
+def score_map(score: Score) -> dict:
+    """What a page needs to place anchors on the engraved score and follow them live, as plain
+    JSON-ready data (the ids are those of `score.pages`):
+
+    - `attacks`: score time (s) of each attack, per measure in playback order. An anchor
+      `{"measure": m, "note": n}` pins `attacks[m - 1][n - 1]`; the end pins `duration`.
+    - `elements`: score time of every note, rest and measure.
+    - `attack_of`: the `[measure, note]` each note starts at, for clicking a note.
+
+    `note_times` is this warped: the audio time of an element is the piecewise-linear
+    interpolation of its score time through the anchors (sorted by score time), extending the
+    nearest segment outside them, with a single anchor shifting everything by its offset. A
+    page can redo it at once while an anchor is dragged. Repeated passages give their elements
+    the first pass only, as `note_times` does."""
+    attacks = _attack_times(score)
+    elements: dict[str, float] = {}
+    attack_of: dict[str, list[int]] = {}
+    measure = 0
+    for event in score.events:
+        if event.measure_id:
+            measure += 1
+            elements.setdefault(event.measure_id, event.t)
+        if not event.on or measure == 0:
+            continue
+        times = attacks[measure - 1]
+        note = bisect_left(times, event.t) + 1  # every attack of the measure is in `times`
+        for el in event.on:
+            elements.setdefault(el, event.t)
+            attack_of.setdefault(el, [measure, note])
+    for rest, t in score.rest_times.items():
+        elements.setdefault(rest, t)
+    return {
+        "version": SCORE_MAP_VERSION,
+        "duration": float(score.duration),
+        "attacks": [[float(t) for t in ts] for ts in attacks],
+        "measure_ids": list(score.measure_ids),
+        "elements": {k: float(v) for k, v in elements.items()},
+        "attack_of": attack_of,
+    }
 
 
 # --- render ----------------------------------------------------------------------------------

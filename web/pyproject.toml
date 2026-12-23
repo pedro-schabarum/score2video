@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "score2video-web"
-version = "0.2.0"
+version = "0.3.0"
 description = "Web app for score2video: projects, uploads, sync and render jobs."
 requires-python = ">=3.11"
 license = { text = "MIT" }

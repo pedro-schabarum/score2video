@@ -13,7 +13,7 @@
     <td>{% if m.first_note %}{{ "%.2f" | format(m.first_note.time) }} s{% endif %}</td>
     <td>{{ "%.2f" | format(m.max_drift) }} s</td>
     <td>{{ m.stretches }}</td>
-    <td>{% set v = versions.get(run.anchor_set_id) %}{% if v %}<a href="/api/projects/{{ project_id }}/anchors/{{ v }}/download">âncoras v{{ v }}</a>{% endif %}</td>
+    <td>{% set v = versions.get(run.anchor_set_id) %}{% if v %}<a href="/projects/{{ project_id }}/editor?v={{ v }}">editar v{{ v }}</a> · <a href="/api/projects/{{ project_id }}/anchors/{{ v }}/download">.json</a>{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

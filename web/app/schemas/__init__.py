@@ -117,3 +117,11 @@ class AnchorSetSummary(BaseModel):
 
 class AnchorSetRead(AnchorSetSummary):
     anchors: list[dict]
+
+
+class AnchorSetCreate(BaseModel):
+    """A manual version of the anchors, from the editor. `anchors` is the core's JSON
+    (`[{"measure": 1, "note": 1, "time": 0.5}, ..., {"end": 70.0}]`), checked on save."""
+
+    parent_version: int | None = None  # the version it was edited from; None = from scratch
+    anchors: list[dict]

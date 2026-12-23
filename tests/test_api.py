@@ -73,6 +73,44 @@ def test_note_times_follow_the_anchors(score):
     assert first in score.pages[0]  # the ids are the ones drawn on the page
 
 
+def _warp(x, xs, ys):  # what a page does with score_map: the core's interpolation, rewritten
+    if len(xs) == 1:
+        return ys[0] + x - xs[0]
+    i = min(max(int(np.searchsorted(xs, x, side="right")) - 1, 0), len(xs) - 2)
+    return ys[i] + (x - xs[i]) * (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])
+
+
+def test_score_map_redoes_note_times(score):
+    m = api.score_map(score)
+    assert json.loads(json.dumps(m)) == m
+    assert len(m["attacks"]) == len(score.measure_ids) == len(m["measure_ids"])
+    anchors = [api.Anchor(0.7, 1, 1), api.Anchor(4.0, 3, 2), api.Anchor(9.5, 9, 1)]
+    anchors.append(api.Anchor(30.0))  # the end
+    pairs = sorted(
+        (m["duration"] if a.measure is None else m["attacks"][a.measure - 1][a.note - 1], a.time)
+        for a in anchors
+    )
+    xs, ys = [p[0] for p in pairs], [p[1] for p in pairs]
+    expected = api.note_times(score, anchors)
+    assert set(m["elements"]) == set(expected)
+    for el, t in m["elements"].items():
+        assert _warp(t, xs, ys) == pytest.approx(expected[el], abs=1e-9)
+    # A single anchor only shifts.
+    one = api.note_times(score, [api.Anchor(2.0, 2, 1)])
+    x0 = m["attacks"][1][0]
+    assert all(_warp(t, [x0], [2.0]) == pytest.approx(one[e]) for e, t in m["elements"].items())
+
+
+def test_score_map_says_which_attack_a_note_is(score):
+    m = api.score_map(score)
+    for measure, times in enumerate(m["attacks"], 1):
+        for note, t in enumerate(times, 1):
+            ids = [e for e, at in m["attack_of"].items() if at == [measure, note]]
+            assert ids and all(m["elements"][e] == t for e in ids)
+            assert all(e in score.pages[0] or any(e in p for p in score.pages) for e in ids)
+    assert not set(m["attack_of"]) & set(score.rest_times)  # rests are not anchor targets
+
+
 def test_anchors_read_from_plain_data(score):
     items = [{"measure": 1, "time": 0.5}, {"measure": 2, "note": 2, "time": 2.0}, {"end": 9.0}]
     anchors = api.anchors_from_json(items)
