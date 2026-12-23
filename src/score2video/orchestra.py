@@ -7,6 +7,7 @@ and tied notes are merged into a single event.
 
 from __future__ import annotations
 
+import html
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -120,7 +121,8 @@ def load_full_score(path: str | Path) -> FullScore:
         raise ValueError("only partwise MusicXML is supported")
 
     names = {
-        sp.get("id"): (sp.findtext("part-name") or sp.get("id")).strip()
+        # MuseScore escapes "&" twice ("Horn 1 &amp;amp; 3"): undo the leftover entity
+        sp.get("id"): html.unescape((sp.findtext("part-name") or sp.get("id")).strip())
         for sp in root.iter("score-part")
     }
     part_els = root.findall("part")

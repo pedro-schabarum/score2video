@@ -83,3 +83,15 @@ def test_sounding_pitch_ties_chords_voices(tmp_path):
     ]
     assert not [n for n in fs.notes if n.part == "P3"]  # percussion dropped
     assert all(isinstance(n.onset, Fraction) for n in fs.notes)
+
+
+def test_a_part_name_escaped_twice_is_read_plain(tmp_path):
+    xml = """<?xml version="1.0"?>
+<score-partwise><part-list><score-part id="P1"><part-name>F Horn 1 &amp;amp; 3</part-name>
+</score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions>
+<time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step>
+<octave>4</octave></pitch><duration>4</duration><voice>1</voice></note></measure></part>
+</score-partwise>"""
+    path = tmp_path / "s.musicxml"
+    path.write_text(xml, encoding="utf-8")
+    assert load_full_score(path).parts[0].name == "F Horn 1 & 3"
