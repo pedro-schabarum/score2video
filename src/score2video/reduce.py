@@ -367,6 +367,21 @@ def _split_blocks(
     return ordered, []
 
 
+def _widest_gap(segs: list[_Seg]) -> float:
+    """The widest jump between neighbouring lines of a measure, by mean pitch. A jump from a
+    line to one that doubles it in octaves (the basses under the cellos) does not count: the
+    doubling widens the sound, it does not make a second group."""
+    ordered = sorted(_by_line(segs).values(), key=lambda own: -_mean_pitch(own))
+    return max(
+        (
+            _mean_pitch(high) - _mean_pitch(low)
+            for high, low in pairwise(ordered)
+            if not _doubles(low, high)
+        ),
+        default=0,
+    )
+
+
 def _block_layouts(segments: list[list[_Seg]], mode_of: list[str]) -> list[str | None]:
     """How each run of blocks is written: "two" systems when it holds two groups (an octave or
     more between its lines), else "three" staves in one system when one group spans two octaves
@@ -383,7 +398,7 @@ def _block_layouts(segments: list[list[_Seg]], mode_of: list[str]) -> list[str |
             for segs in segments[i:j]:
                 means = sorted((_mean_pitch(o) for o in _by_line(segs).values()), reverse=True)
                 if len(means) >= 2:
-                    gaps.append(max(a - b for a, b in pairwise(means)))
+                    gaps.append(_widest_gap(segs))
                     spans.append(means[0] - means[-1])
             gap = statistics.median(gaps) if gaps else 0
             span = statistics.median(spans) if spans else 0

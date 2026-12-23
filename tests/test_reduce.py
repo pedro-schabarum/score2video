@@ -2,7 +2,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction as F
 from itertools import pairwise
 
-from score2video.melody import Guess
+from score2video.melody import NONE, Guess
 from score2video.orchestra import FullScore, Measure, Note, Part
 from score2video.reduce import Event, _clean_chord, reduce_score
 from score2video.reduce_xml import DIVISIONS, write_musicxml
@@ -356,6 +356,23 @@ def test_two_groups_an_octave_apart_stay_two_systems():
     fs = _chorale()
     red = reduce_score(fs, _melody(fs))
     assert {rm.layout for rm in red.measures} == {"two"}
+
+
+def test_basses_doubling_the_cellos_do_not_make_a_second_group():
+    # A held string chord (Cantiga c.17): the cellos move under it and the basses double them
+    # an octave below. One group, so not two systems.
+    parts = PARTS + [Part("P5", "Contrabasses", False)]
+    notes = []
+    for m in range(2):
+        notes += [_n("P1", m, 0, 4, 63), _n("P2", m, 0, 4, 60), _n("P3", m, 0, 4, 55)]
+        notes += [_n("P4", m, 0, 3, 48), _n("P4", m, 3, 1, 55)]
+        notes += [_n("P5", m, 0, 3, 36), _n("P5", m, 3, 1, 43)]
+    ms = [Measure(str(i + 1), F(4 * i), F(4), (4, 4), key=-3) for i in range(2)]
+    for n in notes:
+        n.onset += ms[n.measure].start
+    fs = FullScore(parts, ms, notes)
+    red = reduce_score(fs, _melody(fs, line=NONE))
+    assert "two" not in {rm.layout for rm in red.measures}
 
 
 def test_grace_notes_are_kept_in_every_staff():
