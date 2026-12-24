@@ -89,7 +89,9 @@ def test_cli_create_user(settings, monkeypatch, capsys):
 
     get_settings.cache_clear()
     try:
+        assert cli_main(["has-users"]) == 1  # none yet
         assert cli_main(["create-user", "cli@example.com"]) == 0
+        assert cli_main(["has-users"]) == 0
         assert "cli@example.com" in capsys.readouterr().out
         assert cli_main(["create-user", "cli@example.com"]) == 1
         monkeypatch.setenv("S2V_NEW_PASSWORD", "short")

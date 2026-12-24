@@ -1,25 +1,28 @@
 # score2video web
 
-Web app around the `score2video` core: projects, uploads, sync jobs, and (in the next steps)
-anchor editing and render jobs. FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL, a job queue on
+Web app around the `score2video` core: projects, uploads, sync jobs, the anchor editor and
+videos. FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL, a job queue on
 Redis (RQ), files in an S3-compatible storage (MinIO locally), pages in Jinja2 + HTMX. It lives in
 the same repo as the core and calls it as a library (`score2video.api`), never through the CLI.
 
-Status: **W2**. You can log in, create projects, upload the score, the audio and the background
-art (each file is checked by a job), run a sync and follow it live, and read its report. The
-anchor editor (W3) and the render (W4) come next. The plan is in the project notes
-(`arquitetura-web.md`).
+Status: **W4**. You can log in, create projects, upload the score, the audio and the background
+art (each file is checked by a job), run a sync and follow it live, read its report, fix the
+anchors in the editor, and make the video (preview, render, play, download). Feedback, quotas,
+metrics and deploy (W5) come next. The plan is in the project notes (`arquitetura-web.md`).
 
 ## Run it
 
-With Docker (from this folder):
+With Docker, one command (from this folder; Git Bash works on Windows):
 
 ```sh
-docker compose up --build
-docker compose exec api python -m app.cli create-user you@example.com
+./dev.sh          # build, start, wait for the API, create the first user, open the browser
+./dev.sh logs     # follow the API and the workers
+./dev.sh stop     # stop (data stays);  ./dev.sh status;  ./dev.sh reset erases everything
 ```
 
-That starts the API, one worker (`worker-fast`), PostgreSQL, Redis and MinIO.
+That starts the API, two workers (`worker-fast`, `worker-render`), PostgreSQL, Redis and MinIO,
+in the background. By hand it is `docker compose up -d --build`, then
+`docker compose exec api python -m app.cli create-user you@example.com` the first time.
 
 Then open http://localhost:8000. The MinIO console is at http://localhost:9001
 (`minioadmin` / `minioadmin`).
