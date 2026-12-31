@@ -14,13 +14,13 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # S3-compatible storage. `s3_endpoint` is what the API uses (inside docker:
-    # http://minio:9000); `s3_public_endpoint` is what the browser uses for the
+    # http://s3:8333); `s3_public_endpoint` is what the browser uses for the
     # pre-signed URLs (http://localhost:9000). Empty public endpoint = same.
     s3_endpoint: str = "http://localhost:9000"
     s3_public_endpoint: str = ""
     s3_bucket: str = "score2video"
-    s3_access_key: str = "minioadmin"
-    s3_secret_key: str = "minioadmin"
+    s3_access_key: str = "s2v"
+    s3_secret_key: str = "s2v-dev-secret"
     s3_region: str = "us-east-1"
     upload_url_ttl: int = 900  # seconds a pre-signed upload stays valid
     download_url_ttl: int = 300

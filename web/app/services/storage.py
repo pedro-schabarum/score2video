@@ -1,4 +1,4 @@
-"""S3-compatible storage (MinIO in dev). Big files never pass through the API: the
+"""S3-compatible storage (SeaweedFS in dev). Big files never pass through the API: the
 browser posts them straight to the storage with a pre-signed form."""
 
 import logging

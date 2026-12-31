@@ -67,7 +67,7 @@
 - ~~Core ready for workers~~ done: `score2video.api` (functions instead of the CLI, progress
   callback, cancelling, report as JSON, note times, render options from JSON, stable ids).
 - ~~App skeleton~~ done (`web/`, W1): FastAPI, PostgreSQL + Alembic, login with closed sign-up,
-  projects, uploads straight to S3/MinIO with pre-signed forms, docker-compose, its own CI.
+  projects, uploads straight to S3 (SeaweedFS locally) with pre-signed forms, docker-compose, its own CI.
 - ~~First jobs~~ done (W2): RQ workers on the `fast` queue check each upload (defusedxml + `info`,
   ffprobe, image size) and run `sync`; progress goes to the page live (server-sent events + HTMX);
   each sync keeps its report (JSON + HTML) and a versioned set of anchors; jobs can be canceled
@@ -86,11 +86,11 @@ The point of this phase is the backend plumbing around the existing core, not ne
   forks a process per job: each job's memory (Verovio, OpenCV) is freed when it ends.
   The worker calls the same `render` function the CLI uses, reporting progress through a callback.
 - **Storage**: a `Storage` interface with a local-disk implementation first, then S3-compatible
-  (MinIO in docker-compose). Uploads and results get an expiry and a cleanup job.
+  (SeaweedFS in docker-compose). Uploads and results get an expiry and a cleanup job.
 - **Robustness**: file size and duration limits, per-job timeout, retries only for infrastructure
   failures (not for bad scores), idempotency key on `POST /jobs`, worker heartbeat so crashed jobs
   return to the queue.
-- **Ops**: `docker-compose.yml` (api, worker, postgres, minio), structured logs with the job id,
+- **Ops**: `docker-compose.yml` (api, workers, postgres, redis, s3), structured logs with the job id,
   `/healthz`, Prometheus metrics (queue depth, render time per minute of music).
 - **Tests**: API tests with a test database; one end-to-end test that submits a job and downloads
   the video.

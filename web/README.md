@@ -2,7 +2,7 @@
 
 Web app around the `score2video` core: projects, uploads, sync jobs, the anchor editor and
 videos. FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL, a job queue on
-Redis (RQ), files in an S3-compatible storage (MinIO locally), pages in Jinja2 + HTMX. It lives in
+Redis (RQ), files in an S3-compatible storage (SeaweedFS locally), pages in Jinja2 + HTMX. It lives in
 the same repo as the core and calls it as a library (`score2video.api`), never through the CLI.
 
 Status: **W4**. You can log in, create projects, upload the score, the audio and the background
@@ -21,18 +21,20 @@ With Docker, one command (from this folder; Git Bash works on Windows):
 ./dev.sh smoke    # test everything through the API (below)
 ```
 
-That starts the API, two workers (`worker-fast`, `worker-render`), PostgreSQL, Redis and MinIO,
+That starts the API, two workers (`worker-fast`, `worker-render`), PostgreSQL, Redis and the
+storage (SeaweedFS, S3-compatible),
 in the background. By hand it is `docker compose up -d --build`, then
 `docker compose exec api python -m app.cli create-user you@example.com` the first time.
 
-Then open http://localhost:8000. The MinIO console is at http://localhost:9001
-(`minioadmin` / `minioadmin`).
+Then open http://localhost:8000. The storage answers S3 at http://localhost:9000
+(`s2v` / `s2v-dev-secret`, in `s3-dev.json`). It used to be MinIO, which stopped publishing its
+images in October 2025.
 
 Without Docker for the API (handy for debugging on Windows): start only the services, then run
 uvicorn on your machine.
 
 ```sh
-docker compose up -d postgres redis minio
+docker compose up -d postgres redis s3
 cp .env.example .env
 pip install -e .. -e ".[dev]"
 alembic upgrade head
@@ -204,7 +206,7 @@ DELETE /projects/{id}/renders/{n}   stops it if needed and removes the file
 
 Environment variables with the `S2V_` prefix, or a `.env` file here (see `app/config.py`).
 `S2V_S3_ENDPOINT` is what the API uses; `S2V_S3_PUBLIC_ENDPOINT` is the address the browser
-uses for pre-signed URLs (inside Docker the two differ: `minio:9000` and `localhost:9000`).
+uses for pre-signed URLs (inside Docker the two differ: `s3:8333` and `localhost:9000`).
 With a hosted storage (R2, B2), the bucket needs a CORS rule that allows `POST` from the app.
 
 ## Tests

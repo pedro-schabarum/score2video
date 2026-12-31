@@ -51,7 +51,7 @@ up() {
   fi
   say "pronto"
   echo "  app:    $URL"
-  echo "  MinIO:  http://localhost:9001  (minioadmin / minioadmin)"
+  echo "  storage (S3): http://localhost:9000  (s2v / s2v-dev-secret)"
   echo "  logs:   ./dev.sh logs     parar: ./dev.sh stop"
   open_browser "$URL"
 }

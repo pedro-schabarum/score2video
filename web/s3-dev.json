@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "s2v",
+      "credentials": [{ "accessKey": "s2v", "secretKey": "s2v-dev-secret" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

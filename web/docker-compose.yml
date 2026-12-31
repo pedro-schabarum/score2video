@@ -1,16 +1,16 @@
 # Local stack: docker compose up --build   (from the web/ folder)
 # Then create your user:
 #   docker compose exec api python -m app.cli create-user you@example.com
-# App: http://localhost:8000   MinIO console: http://localhost:9001
+# App: http://localhost:8000   storage (S3, SeaweedFS): http://localhost:9000
 
 x-env: &env
   S2V_DATABASE_URL: postgresql+psycopg://s2v:s2v@postgres:5432/s2v
   S2V_REDIS_URL: redis://redis:6379/0
-  S2V_S3_ENDPOINT: http://minio:9000
+  S2V_S3_ENDPOINT: http://s3:8333
   S2V_S3_PUBLIC_ENDPOINT: http://localhost:9000
   S2V_S3_BUCKET: score2video
-  S2V_S3_ACCESS_KEY: minioadmin
-  S2V_S3_SECRET_KEY: minioadmin
+  S2V_S3_ACCESS_KEY: s2v
+  S2V_S3_SECRET_KEY: s2v-dev-secret
   S2V_SECRET: ${S2V_SECRET:-dev-secret-change-me}
 
 services:
@@ -24,7 +24,7 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
-      minio: { condition: service_started }
+      s3: { condition: service_started }
 
   # Validation and sync jobs (RQ, fast queue). Each job runs in its own forked process.
   # More of them: docker compose up --scale worker-fast=2
@@ -37,7 +37,7 @@ services:
     depends_on:
       api: { condition: service_started }  # the API runs the migrations
       redis: { condition: service_started }
-      minio: { condition: service_started }
+      s3: { condition: service_started }
 
   # Videos (RQ, render queue): minutes each, one at a time so they do not fight over the CPU.
   # Each render uses up to 4 processes for the frames (S2V_RENDER_PROCESSES, 0 = the cores).
@@ -50,7 +50,7 @@ services:
     depends_on:
       api: { condition: service_started }
       redis: { condition: service_started }
-      minio: { condition: service_started }
+      s3: { condition: service_started }
 
   postgres:
     image: postgres:16-alpine
@@ -70,15 +70,17 @@ services:
     image: redis:7-alpine
     ports: ["6379:6379"]
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    ports: ["9000:9000", "9001:9001"]
-    volumes: [miniodata:/data]
+  # S3-compatible storage. It was MinIO, but MinIO stopped publishing its images in Oct 2025
+  # (`minio/minio` no longer exists on Docker Hub). SeaweedFS answers the same S3 calls,
+  # enforces the size limit of the pre-signed form and sends CORS headers. Keys in s3-dev.json.
+  s3:
+    image: chrislusf/seaweedfs:4.05
+    command: server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json -ip.bind=0.0.0.0
+    ports: ["9000:8333"]
+    volumes:
+      - s3data:/data
+      - ./s3-dev.json:/etc/seaweedfs/s3.json:ro
 
 volumes:
   pgdata:
-  miniodata:
+  s3data:
