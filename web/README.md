@@ -18,6 +18,7 @@ With Docker, one command (from this folder; Git Bash works on Windows):
 ./dev.sh          # build, start, wait for the API, create the first user, open the browser
 ./dev.sh logs     # follow the API and the workers
 ./dev.sh stop     # stop (data stays);  ./dev.sh status;  ./dev.sh reset erases everything
+./dev.sh smoke    # test everything through the API (below)
 ```
 
 That starts the API, two workers (`worker-fast`, `worker-render`), PostgreSQL, Redis and MinIO,
@@ -45,6 +46,26 @@ On Windows the worker runs each job in its own process instead of a forked one (
 `fork`); that path has not been tried on Windows yet.
 
 Sign-up is closed: users are created with `python -m app.cli create-user`.
+
+## Test it end to end (smoke)
+
+With the app running, one command goes through everything the browser does, through the API:
+health, login, a new project, the uploads (straight to the storage), the file checks, the sync,
+the editor's data, a preview and a video of an excerpt, downloaded at the end.
+
+```sh
+./dev.sh smoke --email you@example.com flammen.musicxml flammen.mp3 [art.png]
+#   --start 30 --seconds 20   the excerpt of the video (default: the first 20 s)
+#   --delete                  remove the project at the end (default: keep it, to open it)
+```
+
+With the art the video is cinematic, without it plain. The results go to `web/smoke-DATE-TIME/`
+(ignored by Git): `relatorio.txt` (each step, how long it took, and where it stopped),
+`previa.png`, `video.mp4` and the sync report. When a step fails, `dev.sh` also saves the
+containers' logs there (`logs.txt`). `smoke.py` uses only the standard library, so it also runs
+on its own against the app outside Docker (the Windows worker below):
+`python smoke.py --email you@example.com --url http://localhost:8000 score.musicxml audio.mp3`.
+The password is asked for, or read from `S2V_SMOKE_PASSWORD`.
 
 ## How an upload works
 

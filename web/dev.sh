@@ -7,7 +7,11 @@
 #   ./dev.sh logs     follow the API and the workers
 #   ./dev.sh status   what is running, and the health check
 #   ./dev.sh reset    stop it and ERASE the database and the files (asks first)
+#   ./dev.sh smoke --email voce@exemplo.com partitura.musicxml audio.mp3 [arte.png]
+#                     test everything through the API (smoke.py); keeps the containers' logs
+#                     in the results folder when a step fails
 set -euo pipefail
+HERE="$PWD"  # file paths given to smoke are relative to where you ran it
 cd "$(dirname "$0")"
 
 URL="http://localhost:8000"
@@ -52,6 +56,34 @@ up() {
   open_browser "$URL"
 }
 
+pick_python() {
+  for py in python3 python py; do
+    if command -v "$py" >/dev/null 2>&1 && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+      echo "$py"; return
+    fi
+  done
+  die "não achei o Python 3.9+ (python, python3 ou py)"
+}
+
+smoke() {
+  need_docker
+  healthy || die "a API não responde: rode ./dev.sh primeiro"
+  local py out args=() a
+  py="$(pick_python)"
+  out="$PWD/smoke-$(date +%Y%m%d-%H%M%S)"
+  for a in "$@"; do  # paths of existing files become absolute (we are in web/ now)
+    if [ -f "$HERE/$a" ]; then args+=("$HERE/$a"); else args+=("$a"); fi
+  done
+  if "$py" smoke.py --out "$out" "${args[@]}"; then
+    say "tudo ok: $out"
+  else
+    docker compose ps > "$out/compose-ps.txt" 2>&1 || true
+    docker compose logs --no-color --tail 400 api worker-fast worker-render > "$out/logs.txt" 2>&1 || true
+    say "algo falhou: o relatório e os logs estão em $out (mande relatorio.txt e logs.txt)"
+    exit 1
+  fi
+}
+
 case "${1:-up}" in
   up | start) up ;;
   stop | down) need_docker; docker compose stop; say "parado (os dados ficam)" ;;
@@ -64,6 +96,7 @@ case "${1:-up}" in
     docker compose down -v
     say "apagado; ./dev.sh sobe tudo do zero"
     ;;
-  -h | --help | help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "comando desconhecido: $1 (use up, stop, logs, status ou reset)" ;;
+  smoke) shift; smoke "$@" ;;
+  -h | --help | help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "comando desconhecido: $1 (use up, stop, logs, status, smoke ou reset)" ;;
 esac

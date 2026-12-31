@@ -17,3 +17,7 @@ testes/
 # web app local settings
 web/.env
 dump.rdb
+
+# results of web/smoke.py (videos of unreleased pieces may land there)
+web/smoke-*/
+smoke-*/
