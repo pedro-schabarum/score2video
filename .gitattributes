@@ -1,0 +1,5 @@
+# Shell scripts must keep LF: with CRLF (Git on Windows converts by default) bash stops at the
+# first line ("$'\r': command not found") and a double-clicked window closes before you see it.
+*.sh text eol=lf
+# and the Windows launcher keeps CRLF
+*.cmd text eol=crlf

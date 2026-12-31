@@ -14,6 +14,11 @@ metrics and deploy (W5) come next. The plan is in the project notes (`arquitetur
 
 With Docker, one command (from this folder; Git Bash works on Windows):
 
+On Windows, double-click `dev.cmd` (or run `dev.cmd`, `dev.cmd smoke ...` from cmd or
+PowerShell): it runs `dev.sh` with Git Bash and keeps the window open at the end, so you can
+read what happened. `.gitattributes` keeps `dev.sh` with LF line endings; with CRLF bash stops at
+the first line.
+
 ```sh
 ./dev.sh          # build, start, wait for the API, create the first user, open the browser
 ./dev.sh logs     # follow the API and the workers

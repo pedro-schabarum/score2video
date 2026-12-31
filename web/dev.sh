@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # score2video web on this machine, in one command (Linux, macOS, or Git Bash on Windows).
+# On Windows, double-click dev.cmd instead (or run "dev.cmd smoke ..."): it keeps the window open.
 #
 #   ./dev.sh          build if needed, start everything, wait until it answers, create the
 #                     first user (only the first time) and open the browser
@@ -47,7 +48,9 @@ up() {
   if ! docker compose exec -T api python -m app.cli has-users; then
     say "primeiro uso: crie o seu usuário"
     read -r -p "e-mail: " email
-    docker compose exec api python -m app.cli create-user "$email"
+    # the password is read here: a prompt inside "docker compose exec" can hang in Git Bash
+    read -r -s -p "senha (mín. 8 caracteres): " password; echo
+    docker compose exec -T -e S2V_NEW_PASSWORD="$password" api python -m app.cli create-user "$email"
   fi
   say "pronto"
   echo "  app:    $URL"
@@ -70,6 +73,10 @@ smoke() {
   healthy || die "a API não responde: rode ./dev.sh primeiro"
   local py out args=() a
   py="$(pick_python)"
+  if [ -z "${S2V_SMOKE_PASSWORD:-}" ]; then  # Python's own prompt does not work in Git Bash
+    read -r -s -p "senha do usuário do app: " S2V_SMOKE_PASSWORD; echo
+    export S2V_SMOKE_PASSWORD
+  fi
   out="$PWD/smoke-$(date +%Y%m%d-%H%M%S)"
   for a in "$@"; do  # paths of existing files become absolute (we are in web/ now)
     if [ -f "$HERE/$a" ]; then args+=("$HERE/$a"); else args+=("$a"); fi
@@ -97,6 +104,6 @@ case "${1:-up}" in
     say "apagado; ./dev.sh sobe tudo do zero"
     ;;
   smoke) shift; smoke "$@" ;;
-  -h | --help | help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h | --help | help) sed -n '2,13p' "$(basename "$0")" | sed 's/^# \{0,1\}//' ;;
   *) die "comando desconhecido: $1 (use up, stop, logs, status, smoke ou reset)" ;;
 esac
