@@ -31,7 +31,8 @@ storage (SeaweedFS, S3-compatible),
 in the background. By hand it is `docker compose up -d --build`, then
 `docker compose exec api python -m app.cli create-user you@example.com` the first time.
 
-Then open http://localhost:8000. The storage answers S3 at http://localhost:9000
+Then open http://localhost:8000. The storage answers S3 at http://localhost:9000 (another port:
+`S2V_S3_PORT=9100 ./dev.sh`, or `set S2V_S3_PORT=9100` before `dev.cmd`)
 (`s2v` / `s2v-dev-secret`, in `s3-dev.json`). It used to be MinIO, which stopped publishing its
 images in October 2025.
 

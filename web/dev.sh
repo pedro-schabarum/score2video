@@ -35,10 +35,23 @@ open_browser() {  # best effort: no browser is not an error
   fi
 }
 
+busy_ports() {  # which container holds a port this stack needs, if any
+  local p who
+  for p in 8000 5432 6379 "${S2V_S3_PORT:-9000}"; do
+    who="$(docker ps --filter "publish=$p" --format '{{.Names}}' 2>/dev/null | grep -v '^web-' || true)"
+    [ -n "$who" ] && echo "  a porta $p está com o container: $who  (docker stop $who)"
+  done
+  echo "  se for outro programa: feche-o, ou use outra porta para o storage: S2V_S3_PORT=9100 ./dev.sh"
+}
+
 up() {
   need_docker
   say "subindo (a primeira vez demora: monta a imagem com ffmpeg e Verovio)"
-  docker compose up -d --build
+  # --remove-orphans: containers of services no longer in the file (the old MinIO on port 9000)
+  if ! docker compose up -d --build --remove-orphans; then
+    busy_ports
+    die "o docker compose up falhou (mensagem acima)"
+  fi
   say "esperando a API responder"
   for _ in $(seq 1 90); do
     healthy && break
