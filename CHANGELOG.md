@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A render with several processes (`--jobs` above 1, the default on a machine with more than one
+  core) could hang forever when it stopped early (cancelled, or an error while writing frames):
+  the pool was terminated while a worker was sending frames back, and on Python 3.10 that leaves
+  the pool's result queue locked. The frames are now asked for a few chunks at a time, and on the
+  way out the chunks in flight are waited for (30 s at most) and the pool is closed, not killed.
+  It was the CI run on Python 3.10 that hung for more than 25 minutes on 23/12.
+- Tests: `pytest-timeout` (300 s per test) in the dev extra, so a hang fails with the threads'
+  stacks instead of holding CI.
+
 ## 0.7.0 (2026-12-23)
 
 The core as a Python API, ready for the web app's workers.

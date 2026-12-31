@@ -18,6 +18,8 @@ from __future__ import annotations
 import math
 import multiprocessing
 import os
+import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -69,6 +71,8 @@ Progress = Callable[[str, float], None]  # (stage, fraction from 0 to 1)
 Log = Callable[[str], None]
 
 CHUNK = 6  # frames a worker returns at once
+AHEAD = 2  # chunks queued per worker process, at most
+DRAIN_SECONDS = 30.0  # wait this long for the chunks in flight when a render stops
 FIT_HEIGHT = 0.66  # cinematic: tallest system, as a share of the frame (title above, author below)
 LAYOUTS = ("pages", "scroll", "slide", "stack")
 STYLES = ("plain", "cinematic")
@@ -526,10 +530,37 @@ def render(
     def frames_parallel():
         spans = [(a, min(a + CHUNK, n_frames)) for a in range(0, n_frames, CHUNK)]
         ctx = multiprocessing.get_context("spawn")  # same everywhere, Windows included
-        with ctx.Pool(jobs, _worker_init, (job.score, job.opts, clock)) as pool:
-            for (first, _), chunk in zip(spans, pool.imap(_worker_frames, spans), strict=True):
+        # A few chunks at a time, and on the way out (cancel, error, done) the pool is closed, not
+        # terminated: terminate() kills workers, and on Python 3.10 a worker killed while sending
+        # its frames back leaves the result queue locked, so terminate() waits forever (seen in CI
+        # and here, about 1 cancel in 10 to 30). Waiting for the few chunks in flight is cheap.
+        todo = iter(spans)
+        pending: deque = deque()
+        pool = ctx.Pool(jobs, _worker_init, (job.score, job.opts, clock))
+
+        def queue_next() -> None:
+            span = next(todo, None)
+            if span is not None:
+                pending.append((span[0], pool.apply_async(_worker_frames, (span,))))
+
+        try:
+            for _ in range(AHEAD * jobs):
+                queue_next()
+            while pending:
+                first, result = pending.popleft()
+                chunk = result.get()
+                queue_next()
                 advance(first)
                 yield from chunk
+        finally:
+            deadline = time.monotonic() + DRAIN_SECONDS
+            for _, r in pending:
+                r.wait(max(0.0, deadline - time.monotonic()))
+            if all(r.ready() for _, r in pending):
+                pool.close()
+            else:  # a worker is stuck: terminate is the only way out
+                pool.terminate()
+            pool.join()
 
     out = Path(output)
     excerpt = o.start is not None or o.end is not None

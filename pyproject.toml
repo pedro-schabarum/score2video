@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+dev = ["pytest>=8.0", "pytest-timeout>=2.3", "ruff>=0.5"]
 eval = ["remotezip", "music21", "mido"]
 
 [project.scripts]
@@ -32,6 +32,8 @@ score2video = ["fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# a test that hangs fails with every thread's stack instead of holding CI for hours
+timeout = 300
 
 [tool.ruff]
 line-length = 100
