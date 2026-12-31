@@ -186,6 +186,22 @@ def test_cancelled_render_leaves_no_file(tmp_path, jobs):
     assert not out.exists()
 
 
+def test_cancelling_a_pooled_render_never_hangs(tmp_path):
+    # Python 3.10 hung about 1 cancel in 10-30 when the pool was terminated mid-send
+    for i in range(10):
+        calls = []
+
+        def cancel(calls=calls):
+            calls.append(1)
+            return len(calls) > 2
+
+        out = tmp_path / f"v{i}.mp4"
+        with pytest.raises(api.Cancelled):
+            opts = api.RenderOptions.from_dict({**SMALL, "jobs": 2})
+            api.render(EXAMPLE, out, options=opts, cancel=cancel)
+        assert not out.exists()
+
+
 def test_preview_writes_one_frame(tmp_path):
     out = api.preview(EXAMPLE, tmp_path / "p.png", 1.0, options=api.RenderOptions(size=(320, 180)))
     assert out.exists()

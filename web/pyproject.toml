@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "score2video-web"
 version = "0.4.0"
 description = "Web app for score2video: projects, uploads, sync and render jobs."
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 # The core is installed from the same repo: pip install -e . -e "./web[dev]"
 dependencies = [
     "score2video>=0.7.0",

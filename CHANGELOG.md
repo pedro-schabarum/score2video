@@ -6,6 +6,16 @@
   them live, as JSON-ready data: the score time of each attack per measure (what an anchor
   `{measure, note}` pins), of every note, rest and measure, and the attack each note starts at.
   `note_times` is this warped through the anchors; the web editor redoes it in the browser.
+- A render with several processes (`--jobs` above 1, the default on a machine with more than one
+  core) could hang forever when it stopped early (cancelled, or an error while writing frames):
+  the pool was terminated while a worker was sending frames back, and on Python 3.10 that leaves
+  the pool's result queue locked. The frames are now asked for a few chunks at a time, and on the
+  way out the chunks in flight are waited for (30 s at most) and the pool is closed, not killed.
+  It was the CI run on Python 3.10 that hung for more than 25 minutes on 23/12.
+- Tests: `pytest-timeout` (300 s per test) in the dev extra, so a hang fails with the threads'
+  stacks instead of holding CI.
+- Packaging: `license` as an SPDX string (`"MIT"`, with `license-files`), setuptools 77 or newer.
+  The old table form stops building on 2027-02-18.
 
 ## 0.7.0 (2026-12-23)
 
