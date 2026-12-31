@@ -24,7 +24,7 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
-      s3: { condition: service_started }
+      s3: { condition: service_healthy }
 
   # Validation and sync jobs (RQ, fast queue). Each job runs in its own forked process.
   # More of them: docker compose up --scale worker-fast=2
@@ -37,7 +37,7 @@ services:
     depends_on:
       api: { condition: service_started }  # the API runs the migrations
       redis: { condition: service_started }
-      s3: { condition: service_started }
+      s3: { condition: service_healthy }
 
   # Videos (RQ, render queue): minutes each, one at a time so they do not fight over the CPU.
   # Each render uses up to 4 processes for the frames (S2V_RENDER_PROCESSES, 0 = the cores).
@@ -50,7 +50,7 @@ services:
     depends_on:
       api: { condition: service_started }
       redis: { condition: service_started }
-      s3: { condition: service_started }
+      s3: { condition: service_healthy }
 
   postgres:
     image: postgres:16-alpine
@@ -80,6 +80,11 @@ services:
     volumes:
       - s3data:/data
       - ./s3-dev.json:/etc/seaweedfs/s3.json:ro
+    # it takes a few seconds to come up; the API creates the bucket when it starts
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 2s
+      retries: 30
 
 volumes:
   pgdata:
