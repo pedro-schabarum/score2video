@@ -10,6 +10,8 @@
   It was the CI run on Python 3.10 that hung for more than 25 minutes on 23/12.
 - Tests: `pytest-timeout` (300 s per test) in the dev extra, so a hang fails with the threads'
   stacks instead of holding CI.
+- Packaging: `license` as an SPDX string (`"MIT"`, with `license-files`), setuptools 77 or newer.
+  The old table form stops building on 2027-02-18.
 
 ## 0.7.0 (2026-12-23)
 
